@@ -2,13 +2,14 @@
 
 .PHONY: help acceptance test lint format check run seed
 
-PYTEST ?= uv run pytest
-RUFF ?= uv run ruff
-UVICORN ?= uv run uvicorn
+PYTEST ?= uv run --project . --group dev python -m pytest
+RUFF ?= uv run --project . --group dev python -m ruff
+UVICORN ?= uv run --project . python -m uvicorn
 TEST ?= tests
 API_BASE_URL ?= http://127.0.0.1:8000
 AGENT_KEY_ID ?= test-agent-key
 SEED_FILE ?= seed.json
+SEED_FORCE ?= 0
 export SHARED_GOALS_MVP_SEED_FILE := $(abspath $(SEED_FILE))
 API_URL_NO_SCHEME := $(patsubst https://%,%,$(patsubst http://%,%,$(API_BASE_URL)))
 API_HOST_PORT := $(firstword $(subst /, ,$(API_URL_NO_SCHEME)))
@@ -25,7 +26,7 @@ help:
 	@printf "  make format            Format Python code with Ruff\n"
 	@printf "  make check             Run the commit-gate validation\n"
 	@printf "  make run               Start the local API server\n"
-	@printf "  make seed              Seed MVP data into a running API\n"
+	@printf "  make seed              Seed MVP data into a running API (asks for confirmation; use SEED_FORCE=1 to skip)\n"
 
 acceptance:
 	@printf "Running HTTP acceptance tests...\n"
@@ -53,6 +54,18 @@ run:
 
 seed:
 	@set -e; \
+	if [ "$(SEED_FORCE)" != "1" ]; then \
+		if [ ! -t 0 ]; then \
+			echo "Refusing to seed without confirmation in non-interactive mode. Use SEED_FORCE=1 to proceed."; \
+			exit 1; \
+		fi; \
+		printf 'Seed running API from %s? [y/N] ' "$(SEED_FILE)"; \
+		read answer; \
+		case "$$answer" in \
+			y|Y|yes|YES) ;; \
+			*) echo "Seed cancelled."; exit 1 ;; \
+		esac; \
+	fi; \
 	echo "Checking API readiness at $(GOALS_URL)"; \
 	curl -sSf "$(GOALS_URL)" >/dev/null; \
 	echo "Seeding MVP data from $(SEED_FILE)"; \

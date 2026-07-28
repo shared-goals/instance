@@ -1,4 +1,5 @@
 import json
+import logging
 import os
 from collections.abc import Iterator
 from datetime import UTC, datetime
@@ -8,7 +9,8 @@ from uuid import uuid4
 
 from fastapi import Depends, FastAPI, Header, HTTPException, Query
 from pydantic import BaseModel, Field
-from sqlalchemy import Select, create_engine, or_, select
+from sqlalchemy import Select, create_engine, or_, select, text
+from sqlalchemy.exc import SQLAlchemyError
 from sqlalchemy.orm import Session, sessionmaker
 
 from shared_goals_instance.models import (
@@ -24,6 +26,7 @@ TEST_AGENT_KEY_ID = "test-agent-key"
 TEST_USER_ID = "00000000-0000-4000-8000-000000000001"
 VALID_DIMENSIONS = ("faith", "will", "feeling", "mind")
 DEFAULT_DIMENSION_ORDER = list(VALID_DIMENSIONS)
+logger = logging.getLogger("shared_goals_instance")
 
 
 class GoalCreate(BaseModel):
@@ -51,8 +54,7 @@ class CommitCreate(BaseModel):
     time_minutes: int | None = Field(default=None, ge=0)
     done: str | None = None
     next_step: str | None = None
-    skill_tag: Literal["will", "mind", "feeling", "faith"] | None = None
-    is_happy_moment: bool = False
+    happy_moment: str | None = None
     is_public: bool = False
     source_ref: str | None = None
     user_approved: bool
@@ -87,6 +89,7 @@ def create_app(database_url: str = "sqlite:///shared_goals.db") -> FastAPI:
     engine = create_engine(database_url, connect_args=connect_args)
     session_factory = sessionmaker(bind=engine, expire_on_commit=False)
     Base.metadata.create_all(bind=engine)
+    _ensure_commit_schema(engine, database_url)
     _bootstrap_default_user(session_factory)
 
     app = FastAPI(title="Shared Goals Instance")
@@ -212,6 +215,7 @@ def create_app(database_url: str = "sqlite:///shared_goals.db") -> FastAPI:
             )
 
             item = {
+                "contract_id": contract.id,
                 "goal_id": goal.id,
                 "goal_tag": f"#{goal.id}",
                 "goal_title": goal.title,
@@ -220,8 +224,7 @@ def create_app(database_url: str = "sqlite:///shared_goals.db") -> FastAPI:
                     "time_minutes": contract.time_minutes,
                 },
                 "next_step_text": next_step_text,
-                "skill_tag": latest_commit.skill_tag,
-                "is_happy_moment": latest_commit.is_happy_moment,
+                "happy_moment": latest_commit.happy_moment,
             }
             groups[assigned_dimension].append(item)
 
@@ -251,6 +254,14 @@ def create_app(database_url: str = "sqlite:///shared_goals.db") -> FastAPI:
         user_id: str = Depends(_user_id_from_agent_key),
         session: Session = Depends(get_session),
     ) -> dict[str, object]:
+        if os.environ.get("SHARED_GOALS_ENABLE_SEED_ENDPOINT", "").strip() != "1":
+            raise HTTPException(
+                status_code=503,
+                detail={
+                    "code": "seed_endpoint_disabled",
+                    "message": "Seed endpoint is temporarily disabled.",
+                },
+            )
         payload = _load_seed_payload()
         if payload.user.id != user_id:
             raise HTTPException(
@@ -329,14 +340,29 @@ def create_app(database_url: str = "sqlite:///shared_goals.db") -> FastAPI:
             time_minutes=payload.time_minutes,
             done=done,
             next_step=payload.next_step,
-            skill_tag=payload.skill_tag,
-            is_happy_moment=payload.is_happy_moment,
+            happy_moment=str(payload.happy_moment or "").strip() or None,
             is_public=payload.is_public,
             source_ref=payload.source_ref,
             created_at=datetime.now(UTC),
         )
         session.add(commit)
-        session.commit()
+        try:
+            session.commit()
+        except SQLAlchemyError as exc:
+            session.rollback()
+            logger.exception(
+                "commit_persist_failed contract_id=%s user_id=%s source_ref=%s",
+                contract_id,
+                user_id,
+                payload.source_ref,
+            )
+            raise HTTPException(
+                status_code=500,
+                detail={
+                    "code": "commit_persist_failed",
+                    "message": "Failed to persist commit.",
+                },
+            ) from exc
         return _commit_response(commit)
 
     @app.get("/api/v1/contracts/{contract_id}/advice")
@@ -470,8 +496,7 @@ def _compass_next_step_response(
         "next_step": commit.next_step,
         "cadence": contract.cadence,
         "time_minutes": contract.time_minutes,
-        "skill_tag": commit.skill_tag,
-        "is_happy_moment": commit.is_happy_moment,
+        "happy_moment": commit.happy_moment,
         "source": "platform",
     }
 
@@ -529,17 +554,19 @@ def _dimension_last_fed_map(
 ) -> dict[str, datetime | None]:
     last_fed: dict[str, datetime | None] = {dim: None for dim in VALID_DIMENSIONS}
     statement = (
-        select(Commit)
-        .join(Contract, Commit.contract_id == Contract.id)
+        select(GoalDimension.dimension, Commit.created_at)
+        .join(Goal, GoalDimension.goal_id == Goal.id)
+        .join(Contract, Contract.goal_id == Goal.id)
+        .join(Commit, Commit.contract_id == Contract.id)
         .where(Contract.user_id == user_id)
         .order_by(Commit.created_at.desc())
     )
-    for commit in session.scalars(statement).all():
-        skill_tag = str(commit.skill_tag or "").strip().lower()
-        if skill_tag not in last_fed:
+    for dimension, created_at in session.execute(statement).all():
+        dim = str(dimension or "").strip().lower()
+        if dim not in last_fed:
             continue
-        if last_fed[skill_tag] is None:
-            last_fed[skill_tag] = commit.created_at
+        if last_fed[dim] is None:
+            last_fed[dim] = created_at
     return last_fed
 
 
@@ -709,14 +736,11 @@ def _seed_mvp_entities(
             for step in (str(next_step).strip() for next_step in item.next_steps)
             if step
         ).strip()
-        primary_dimension = str(item.dimensions[0]).strip().lower()
-
         canonical_commit_count = 0
         for commit in existing_commits:
             if (
                 str(commit.next_step or "").strip() == multiline_steps
                 and str(commit.done or "").strip() == ""
-                and str(commit.skill_tag or "").strip().lower() == primary_dimension
             ):
                 canonical_commit_count += 1
 
@@ -741,8 +765,7 @@ def _seed_mvp_entities(
                     time_minutes=None,
                     done=None,
                     next_step=multiline_steps,
-                    skill_tag=primary_dimension,
-                    is_happy_moment=False,
+                    happy_moment=None,
                     is_public=False,
                     source_ref="seed:mvp",
                     created_at=now,
@@ -786,8 +809,81 @@ def _commit_response(commit: Commit) -> dict[str, object]:
         "time_minutes": commit.time_minutes,
         "done": commit.done,
         "next_step": commit.next_step,
-        "skill_tag": commit.skill_tag,
-        "is_happy_moment": commit.is_happy_moment,
+        "happy_moment": commit.happy_moment,
         "is_public": commit.is_public,
         "created_at": commit.created_at.isoformat(),
     }
+
+
+def _ensure_commit_schema(engine, database_url: str) -> None:
+    if not database_url.startswith("sqlite"):
+        return
+
+    with engine.begin() as connection:
+        columns = {
+            row[1] for row in connection.execute(text("PRAGMA table_info(commits)"))
+        }
+        if "happy_moment" not in columns:
+            connection.execute(
+                text("ALTER TABLE commits ADD COLUMN happy_moment VARCHAR")
+            )
+
+        needs_legacy_migration = (
+            "is_happy_moment" in columns or "skill_tag" in columns
+        )
+        if needs_legacy_migration:
+            connection.execute(
+                text(
+                    """
+                    CREATE TABLE commits_new (
+                        id VARCHAR NOT NULL,
+                        contract_id VARCHAR NOT NULL,
+                        time_minutes INTEGER,
+                        done VARCHAR,
+                        next_step VARCHAR,
+                        happy_moment VARCHAR,
+                        is_public BOOLEAN NOT NULL,
+                        source_ref VARCHAR,
+                        created_at DATETIME NOT NULL,
+                        PRIMARY KEY (id),
+                        FOREIGN KEY(contract_id) REFERENCES contracts (id) ON DELETE CASCADE
+                    )
+                    """
+                )
+            )
+            connection.execute(
+                text(
+                    """
+                    INSERT INTO commits_new (
+                        id,
+                        contract_id,
+                        time_minutes,
+                        done,
+                        next_step,
+                        happy_moment,
+                        is_public,
+                        source_ref,
+                        created_at
+                    )
+                    SELECT
+                        id,
+                        contract_id,
+                        time_minutes,
+                        done,
+                        next_step,
+                        COALESCE(
+                            happy_moment,
+                            CASE
+                                WHEN is_happy_moment = 1 THEN 'happy'
+                                ELSE NULL
+                            END
+                        ) AS happy_moment,
+                        is_public,
+                        source_ref,
+                        created_at
+                    FROM commits
+                    """
+                )
+            )
+            connection.execute(text("DROP TABLE commits"))
+            connection.execute(text("ALTER TABLE commits_new RENAME TO commits"))

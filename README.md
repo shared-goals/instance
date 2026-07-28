@@ -24,7 +24,7 @@ make test TEST=tests/acceptance/test_agent_goal_flow.py
 Run the local API:
 
 ```bash
-make dev
+make run
 ```
 
 TDD flow: write or update the HTTP acceptance test first, run the focused target and see it fail, implement the smallest behavior, rerun the same target, then run `make check` before committing. Use `make format` for mechanical Python formatting.

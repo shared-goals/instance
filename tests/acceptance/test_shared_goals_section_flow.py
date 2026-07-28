@@ -58,24 +58,24 @@ def test_seed_mvp_and_generate_shared_goals_section(client, tmp_path, monkeypatc
     assert section_response.status_code == 200
     payload = section_response.json()
     assert payload["generated_at"]
-    assert payload["dimension_order"] == ["will", "feeling", "faith", "mind"]
+    assert payload["dimension_order"] == ["feeling", "faith", "will", "mind"]
     diagnostics = payload["hunger_diagnostics"]
     assert [item["dimension"] for item in diagnostics] == [
-        "will",
         "feeling",
         "faith",
+        "will",
         "mind",
     ]
     assert diagnostics[0]["last_fed_at"] is None
-    assert diagnostics[1]["last_fed_at"] is None
+    assert diagnostics[1]["last_fed_at"]
     assert diagnostics[2]["last_fed_at"]
     assert diagnostics[3]["last_fed_at"]
     assert isinstance(payload["dimensions"], list)
     assert payload["dimensions"]
     assert [item["dimension"] for item in payload["dimensions"]] == [
-        "will",
         "feeling",
         "faith",
+        "will",
         "mind",
     ]
 
@@ -113,7 +113,7 @@ def test_seed_mvp_and_generate_shared_goals_section(client, tmp_path, monkeypatc
 
     assert found_homelab
     assert found_sharedgoals_dev
-    assert sharedgoals_dev_dimensions == ["will"]
+    assert sharedgoals_dev_dimensions == ["faith"]
     assert (
         "Unite Daily Compass with Shared Goals MVP development loop"
         in sharedgoals_next_step_text

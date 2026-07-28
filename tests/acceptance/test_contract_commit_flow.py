@@ -74,8 +74,7 @@ def test_agent_can_log_compass_commit_against_contract(client):
             "time_minutes": 45,
             "done": "Completed the first Compass coding step.",
             "next_step": "Submit the first small patch.",
-            "skill_tag": "mind",
-            "is_happy_moment": True,
+            "happy_moment": "The first Compass coding step felt real.",
             "is_public": False,
             "source_ref": "Compass.md#sg-oss-coding-first-step",
             "user_approved": True,
@@ -89,8 +88,7 @@ def test_agent_can_log_compass_commit_against_contract(client):
     assert commit["time_minutes"] == 45
     assert commit["done"] == "Completed the first Compass coding step."
     assert commit["next_step"] == "Submit the first small patch."
-    assert commit["skill_tag"] == "mind"
-    assert commit["is_happy_moment"] is True
+    assert commit["happy_moment"] == "The first Compass coding step felt real."
     assert commit["is_public"] is False
     assert commit["created_at"]
     assert "source_ref" not in commit

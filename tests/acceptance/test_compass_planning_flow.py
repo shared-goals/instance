@@ -70,8 +70,7 @@ def test_agent_can_fetch_platform_compass_next_steps(client):
             "time_minutes": 30,
             "done": "Reviewed the first platform Compass slice.",
             "next_step": "Replace one local Compass registry read with the API feed.",
-            "skill_tag": "mind",
-            "is_happy_moment": True,
+            "happy_moment": "The API-feed slice finally clicked.",
             "is_public": False,
             "source_ref": "Compass.md#sg-oss-coding-api-feed",
             "user_approved": True,
@@ -94,8 +93,7 @@ def test_agent_can_fetch_platform_compass_next_steps(client):
                 ),
                 "cadence": "weekly",
                 "time_minutes": 45,
-                "skill_tag": "mind",
-                "is_happy_moment": True,
+                "happy_moment": "The API-feed slice finally clicked.",
                 "source": "platform",
             }
         ]

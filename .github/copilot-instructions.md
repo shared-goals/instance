@@ -12,7 +12,7 @@ This repository implements the Shared Goals platform instance. The PRD repositor
 
 - Follow KISS, DRY, and YAGNI.
 - Use TDD: write or update HTTP-level acceptance tests before implementation.
-- Use Makefile targets for validation and local runs. Prefer `make test TEST=...` for the focused red/green loop, `make acceptance` for HTTP acceptance coverage, `make lint` for Ruff checks, `make check` before commit, and `make dev` for the local API server.
+- Use Makefile targets for validation and local runs. Prefer `make test TEST=...` for the focused red/green loop, `make acceptance` for HTTP acceptance coverage, `make lint` for Ruff checks, `make check` before commit, and `make run` for the local API server.
 - Keep MVP behavior agent-first and JSON REST-first under `/api/v1`.
 - Do not add messenger-specific flows, proactive Goal Discovery, leaderboards, streaks, reminders, or transactional consumer UI unless the PRD/acceptance spec changes first.
 
