@@ -1,5 +1,8 @@
+import json
+import os
 from collections.abc import Iterator
 from datetime import UTC, datetime
+from pathlib import Path
 from typing import Literal
 from uuid import uuid4
 
@@ -8,10 +11,19 @@ from pydantic import BaseModel, Field
 from sqlalchemy import Select, create_engine, or_, select
 from sqlalchemy.orm import Session, sessionmaker
 
-from shared_goals_instance.models import Base, Commit, Contract, Goal
+from shared_goals_instance.models import (
+    Base,
+    Commit,
+    Contract,
+    Goal,
+    GoalDimension,
+    User,
+)
 
 TEST_AGENT_KEY_ID = "test-agent-key"
 TEST_USER_ID = "00000000-0000-4000-8000-000000000001"
+VALID_DIMENSIONS = ("faith", "will", "feeling", "mind")
+DEFAULT_DIMENSION_ORDER = list(VALID_DIMENSIONS)
 
 
 class GoalCreate(BaseModel):
@@ -46,6 +58,28 @@ class CommitCreate(BaseModel):
     user_approved: bool
 
 
+class SeedGoalItem(BaseModel):
+    goal_id: str = Field(min_length=1)
+    title: str = Field(min_length=1)
+    description: str = Field(min_length=1)
+    dimensions: list[Literal["faith", "will", "feeling", "mind"]] = Field(
+        min_length=1
+    )
+    hours_per_week: int = Field(ge=0)
+    next_steps: list[str] = Field(default_factory=list)
+
+
+class SeedUserItem(BaseModel):
+    id: str = Field(min_length=1)
+    username: str = Field(min_length=1)
+    display_name: str = Field(min_length=1)
+
+
+class SeedPayload(BaseModel):
+    user: SeedUserItem
+    shared_goals: list[SeedGoalItem]
+
+
 def create_app(database_url: str = "sqlite:///shared_goals.db") -> FastAPI:
     connect_args = (
         {"check_same_thread": False} if database_url.startswith("sqlite") else {}
@@ -53,6 +87,7 @@ def create_app(database_url: str = "sqlite:///shared_goals.db") -> FastAPI:
     engine = create_engine(database_url, connect_args=connect_args)
     session_factory = sessionmaker(bind=engine, expire_on_commit=False)
     Base.metadata.create_all(bind=engine)
+    _bootstrap_default_user(session_factory)
 
     app = FastAPI(title="Shared Goals Instance")
 
@@ -132,6 +167,106 @@ def create_app(database_url: str = "sqlite:///shared_goals.db") -> FastAPI:
                 continue
             next_steps.append(_compass_next_step_response(contract, goal, commit))
         return {"next_steps": next_steps}
+
+    @app.get("/api/v1/compass/shared-goals")
+    def get_compass_shared_goals(
+        user_id: str = Depends(_user_id_from_agent_key),
+        session: Session = Depends(get_session),
+    ) -> dict[str, object]:
+        goal_dimensions = _goal_dimension_map(session)
+        last_fed_by_dimension = _dimension_last_fed_map(session, user_id)
+        hunger_order = _dimension_hunger_order(
+            last_fed_by_dimension,
+            DEFAULT_DIMENSION_ORDER,
+        )
+        hunger_rank = {dimension: idx for idx, dimension in enumerate(hunger_order)}
+        statement = (
+            select(Contract, Goal)
+            .join(Goal, Contract.goal_id == Goal.id)
+            .where(Contract.user_id == user_id, Contract.is_active.is_(True))
+            .order_by(Contract.created_at)
+        )
+        rows = session.execute(statement).all()
+        groups: dict[str, list[dict[str, object]]] = {
+            dim: [] for dim in VALID_DIMENSIONS
+        }
+
+        for contract, goal in rows:
+            latest_commit = _latest_commit_for_contract(session, contract.id)
+            if latest_commit is None:
+                continue
+
+            next_step_text = str(latest_commit.next_step or "").strip()
+            if not next_step_text:
+                continue
+
+            joined_dimensions = [
+                dim for dim in goal_dimensions.get(goal.id, []) if dim in hunger_rank
+            ]
+            if not joined_dimensions:
+                continue
+
+            assigned_dimension = min(
+                joined_dimensions,
+                key=lambda dim: hunger_rank[dim],
+            )
+
+            item = {
+                "goal_id": goal.id,
+                "goal_tag": f"#{goal.id}",
+                "goal_title": goal.title,
+                "contract": {
+                    "cadence": contract.cadence,
+                    "time_minutes": contract.time_minutes,
+                },
+                "next_step_text": next_step_text,
+                "skill_tag": latest_commit.skill_tag,
+                "is_happy_moment": latest_commit.is_happy_moment,
+            }
+            groups[assigned_dimension].append(item)
+
+        dimensions = [
+            {
+                "dimension": dim,
+                "goals": groups[dim],
+                "last_fed_at": _iso_or_none(last_fed_by_dimension.get(dim)),
+            }
+            for dim in hunger_order
+        ]
+        return {
+            "generated_at": datetime.now(UTC).isoformat(),
+            "dimension_order": hunger_order,
+            "hunger_diagnostics": [
+                {
+                    "dimension": dim,
+                    "last_fed_at": _iso_or_none(last_fed_by_dimension.get(dim)),
+                }
+                for dim in hunger_order
+            ],
+            "dimensions": dimensions,
+        }
+
+    @app.post("/api/v1/admin/seed-mvp")
+    def seed_mvp(
+        user_id: str = Depends(_user_id_from_agent_key),
+        session: Session = Depends(get_session),
+    ) -> dict[str, object]:
+        payload = _load_seed_payload()
+        if payload.user.id != user_id:
+            raise HTTPException(
+                status_code=422,
+                detail={
+                    "code": "seed_user_mismatch",
+                    "message": "Seed user.id must match authenticated user.",
+                },
+            )
+        created = _seed_mvp_entities(
+            session,
+            user_id,
+            payload.user,
+            payload.shared_goals,
+        )
+        return created
 
     @app.post("/api/v1/goals/{goal_id}/contracts", status_code=201)
     def create_contract(
@@ -361,6 +496,271 @@ def _latest_next_step_commit(session: Session, contract_id: str) -> Commit | Non
         .limit(1)
     )
     return session.scalar(statement)
+
+
+def _latest_commit_for_contract(session: Session, contract_id: str) -> Commit | None:
+    statement = (
+        select(Commit)
+        .where(Commit.contract_id == contract_id)
+        .order_by(Commit.created_at.desc())
+        .limit(1)
+    )
+    return session.scalar(statement)
+
+
+def _bootstrap_default_user(session_factory: sessionmaker[Session]) -> None:
+    with session_factory() as session:
+        user = session.get(User, TEST_USER_ID)
+        if user is None:
+            session.add(
+                User(
+                    id=TEST_USER_ID,
+                    username="bongiozzo",
+                    display_name="bongiozzo (I Am)",
+                    created_at=datetime.now(UTC),
+                )
+            )
+        session.commit()
+
+
+def _dimension_last_fed_map(
+    session: Session,
+    user_id: str,
+) -> dict[str, datetime | None]:
+    last_fed: dict[str, datetime | None] = {dim: None for dim in VALID_DIMENSIONS}
+    statement = (
+        select(Commit)
+        .join(Contract, Commit.contract_id == Contract.id)
+        .where(Contract.user_id == user_id)
+        .order_by(Commit.created_at.desc())
+    )
+    for commit in session.scalars(statement).all():
+        skill_tag = str(commit.skill_tag or "").strip().lower()
+        if skill_tag not in last_fed:
+            continue
+        if last_fed[skill_tag] is None:
+            last_fed[skill_tag] = commit.created_at
+    return last_fed
+
+
+def _dimension_hunger_order(
+    last_fed: dict[str, datetime | None],
+    base_order: list[str],
+) -> list[str]:
+
+    index_map = {dim: idx for idx, dim in enumerate(base_order)}
+
+    def sort_key(dimension: str) -> tuple[int, datetime, int]:
+        ts = last_fed.get(dimension)
+        if ts is None:
+            return (0, datetime.min.replace(tzinfo=UTC), index_map.get(dimension, 99))
+        return (1, ts, index_map.get(dimension, 99))
+
+    return sorted(list(VALID_DIMENSIONS), key=sort_key)
+
+
+def _iso_or_none(value: datetime | None) -> str | None:
+    return value.isoformat() if value is not None else None
+
+
+def _goal_dimension_map(session: Session) -> dict[str, list[str]]:
+    mapping: dict[str, list[str]] = {}
+    rows = session.scalars(select(GoalDimension).order_by(GoalDimension.goal_id)).all()
+    for row in rows:
+        mapping.setdefault(row.goal_id, []).append(row.dimension)
+    return mapping
+
+
+def _load_seed_payload() -> SeedPayload:
+    seed_path_raw = os.environ.get("SHARED_GOALS_MVP_SEED_FILE", "seed.json")
+    seed_path = Path(seed_path_raw).expanduser()
+    try:
+        raw = seed_path.read_text(encoding="utf-8")
+    except OSError as exc:
+        raise HTTPException(
+            status_code=422,
+            detail={
+                "code": "seed_file_missing",
+                "message": f"Seed file not readable: {seed_path}",
+            },
+        ) from exc
+
+    try:
+        parsed = json.loads(raw)
+    except ValueError as exc:
+        raise HTTPException(
+            status_code=422,
+            detail={
+                "code": "seed_file_invalid_json",
+                "message": "Seed file is not valid JSON.",
+            },
+        ) from exc
+
+    try:
+        payload = SeedPayload.model_validate(parsed)
+    except Exception as exc:
+        raise HTTPException(
+            status_code=422,
+            detail={
+                "code": "seed_file_invalid_schema",
+                "message": "Seed file does not match schema.",
+            },
+        ) from exc
+    return payload
+
+
+def _seed_mvp_entities(
+    session: Session,
+    user_id: str,
+    seed_user: SeedUserItem,
+    shared_goals: list[SeedGoalItem],
+) -> dict[str, object]:
+    now = datetime.now(UTC)
+    user = session.get(User, user_id)
+    user_created = 0
+    user_updated = 0
+    if user is None:
+        session.add(
+            User(
+                id=user_id,
+                username=seed_user.username,
+                display_name=seed_user.display_name,
+                created_at=now,
+            )
+        )
+        user_created = 1
+    else:
+        changed = False
+        if user.username != seed_user.username:
+            user.username = seed_user.username
+            changed = True
+        if user.display_name != seed_user.display_name:
+            user.display_name = seed_user.display_name
+            changed = True
+        if changed:
+            user_updated = 1
+
+    goals_created = 0
+    contracts_created = 0
+    commits_created = 0
+    commits_removed = 0
+    dimensions_created = 0
+
+    for item in shared_goals:
+        goal_id = item.goal_id
+        goal = session.get(Goal, goal_id)
+        if goal is None:
+            goal = Goal(
+                id=goal_id,
+                title=item.title,
+                description=item.description,
+                visibility="personal",
+                instance_id="default",
+                moderation_status="approved",
+                created_at=now,
+            )
+            session.add(goal)
+            goals_created += 1
+
+        existing_dims = {
+            row.dimension
+            for row in session.scalars(
+                select(GoalDimension).where(GoalDimension.goal_id == goal_id)
+            ).all()
+        }
+        for dimension in item.dimensions:
+            dim = str(dimension).strip().lower()
+            if dim not in VALID_DIMENSIONS or dim in existing_dims:
+                continue
+            session.add(GoalDimension(goal_id=goal_id, dimension=dim))
+            dimensions_created += 1
+
+        contract = session.scalar(
+            select(Contract)
+            .where(
+                Contract.goal_id == goal_id,
+                Contract.user_id == user_id,
+                Contract.is_active.is_(True),
+            )
+            .order_by(Contract.created_at.desc())
+            .limit(1)
+        )
+        if contract is None:
+            contract = Contract(
+                id=str(uuid4()),
+                goal_id=goal_id,
+                user_id=user_id,
+                cadence="weekly",
+                time_minutes=int(item.hours_per_week) * 60,
+                is_active=True,
+                created_at=now,
+            )
+            session.add(contract)
+            session.flush()
+            contracts_created += 1
+
+        existing_commits = session.scalars(
+            select(Commit)
+            .where(Commit.contract_id == contract.id)
+            .order_by(Commit.created_at)
+        ).all()
+        multiline_steps = "\n".join(
+            step
+            for step in (str(next_step).strip() for next_step in item.next_steps)
+            if step
+        ).strip()
+        primary_dimension = str(item.dimensions[0]).strip().lower()
+
+        canonical_commit_count = 0
+        for commit in existing_commits:
+            if (
+                str(commit.next_step or "").strip() == multiline_steps
+                and str(commit.done or "").strip() == ""
+                and str(commit.skill_tag or "").strip().lower() == primary_dimension
+            ):
+                canonical_commit_count += 1
+
+        has_only_canonical = (
+            multiline_steps
+            and len(existing_commits) == 1
+            and canonical_commit_count == 1
+        )
+
+        if has_only_canonical:
+            continue
+
+        for commit in existing_commits:
+            session.delete(commit)
+            commits_removed += 1
+
+        if multiline_steps:
+            session.add(
+                Commit(
+                    id=str(uuid4()),
+                    contract_id=contract.id,
+                    time_minutes=None,
+                    done=None,
+                    next_step=multiline_steps,
+                    skill_tag=primary_dimension,
+                    is_happy_moment=False,
+                    is_public=False,
+                    source_ref="seed:mvp",
+                    created_at=now,
+                )
+            )
+            commits_created += 1
+
+    session.commit()
+    return {
+        "user_id": user_id,
+        "user_created": user_created,
+        "user_updated": user_updated,
+        "goals_created": goals_created,
+        "dimensions_created": dimensions_created,
+        "contracts_created": contracts_created,
+        "commits_created": commits_created,
+        "commits_removed": commits_removed,
+    }
 
 
 def _partner_id(goal: Goal) -> str | None:
