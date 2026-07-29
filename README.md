@@ -15,6 +15,18 @@ make test
 make check
 ```
 
+Shared Goals environments are selected with `SG`:
+
+```bash
+make run                # SG=prod by default, runs the instance on the prod port
+SG=prod make run        # explicit prod run on the current machine
+SG=dev make run         # dev run on 0.0.0.0:8016
+```
+
+The instance repo Makefile is prod-first, and `make run` uses only server bind settings. On `SG=dev`, the server enables the seed endpoint and points it at the repo `seed.json`. Trigger seeding from your client-side workflow with `SG=dev`.
+
+Authentication is KISS for MVP: agent keys live in the database and point to a user. The dev bootstrap path creates a default development user and agent key record automatically, so local development flows work without extra setup.
+
 For a focused TDD loop, pass a specific file or test:
 
 ```bash

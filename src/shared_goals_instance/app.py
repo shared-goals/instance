@@ -14,6 +14,7 @@ from sqlalchemy.exc import SQLAlchemyError
 from sqlalchemy.orm import Session, sessionmaker
 
 from shared_goals_instance.models import (
+    AgentKey,
     Base,
     Commit,
     Contract,
@@ -98,6 +99,15 @@ def create_app(database_url: str = "sqlite:///shared_goals.db") -> FastAPI:
         with session_factory() as session:
             yield session
 
+    def user_id_from_agent_key(
+        agent_key_id: str = Header(alias="X-Agent-Key-Id"),
+        session: Session = Depends(get_session),
+    ) -> str:
+        agent_key = session.get(AgentKey, agent_key_id)
+        if agent_key is None or not agent_key.is_active:
+            raise HTTPException(status_code=401, detail={"code": "invalid_agent_key"})
+        return agent_key.user_id
+
     @app.get("/api/v1/goals")
     def list_goals(
         query: str | None = Query(default=None),
@@ -134,7 +144,7 @@ def create_app(database_url: str = "sqlite:///shared_goals.db") -> FastAPI:
 
     @app.get("/api/v1/contracts")
     def list_contracts(
-        user_id: str = Depends(_user_id_from_agent_key),
+        user_id: str = Depends(user_id_from_agent_key),
         session: Session = Depends(get_session),
     ) -> dict[str, list[dict[str, object]]]:
         statement = (
@@ -153,7 +163,7 @@ def create_app(database_url: str = "sqlite:///shared_goals.db") -> FastAPI:
 
     @app.get("/api/v1/compass/next-steps")
     def list_compass_next_steps(
-        user_id: str = Depends(_user_id_from_agent_key),
+        user_id: str = Depends(user_id_from_agent_key),
         session: Session = Depends(get_session),
     ) -> dict[str, list[dict[str, object]]]:
         statement = (
@@ -173,7 +183,7 @@ def create_app(database_url: str = "sqlite:///shared_goals.db") -> FastAPI:
 
     @app.get("/api/v1/compass/shared-goals")
     def get_compass_shared_goals(
-        user_id: str = Depends(_user_id_from_agent_key),
+        user_id: str = Depends(user_id_from_agent_key),
         session: Session = Depends(get_session),
     ) -> dict[str, object]:
         goal_dimensions = _goal_dimension_map(session)
@@ -251,7 +261,7 @@ def create_app(database_url: str = "sqlite:///shared_goals.db") -> FastAPI:
 
     @app.post("/api/v1/admin/seed-mvp")
     def seed_mvp(
-        user_id: str = Depends(_user_id_from_agent_key),
+        user_id: str = Depends(user_id_from_agent_key),
         session: Session = Depends(get_session),
     ) -> dict[str, object]:
         if os.environ.get("SHARED_GOALS_ENABLE_SEED_ENDPOINT", "").strip() != "1":
@@ -283,7 +293,7 @@ def create_app(database_url: str = "sqlite:///shared_goals.db") -> FastAPI:
     def create_contract(
         goal_id: str,
         payload: ContractCreate,
-        user_id: str = Depends(_user_id_from_agent_key),
+        user_id: str = Depends(user_id_from_agent_key),
         session: Session = Depends(get_session),
     ) -> dict[str, object]:
         _require_user_approval(payload.user_approved)
@@ -308,7 +318,7 @@ def create_app(database_url: str = "sqlite:///shared_goals.db") -> FastAPI:
     def update_contract(
         contract_id: str,
         payload: ContractUpdate,
-        user_id: str = Depends(_user_id_from_agent_key),
+        user_id: str = Depends(user_id_from_agent_key),
         session: Session = Depends(get_session),
     ) -> dict[str, object]:
         _require_user_approval(payload.user_approved)
@@ -328,7 +338,7 @@ def create_app(database_url: str = "sqlite:///shared_goals.db") -> FastAPI:
     def create_commit(
         contract_id: str,
         payload: CommitCreate,
-        user_id: str = Depends(_user_id_from_agent_key),
+        user_id: str = Depends(user_id_from_agent_key),
         session: Session = Depends(get_session),
     ) -> dict[str, object]:
         _require_user_approval(payload.user_approved)
@@ -368,7 +378,7 @@ def create_app(database_url: str = "sqlite:///shared_goals.db") -> FastAPI:
     @app.get("/api/v1/contracts/{contract_id}/advice")
     def get_contract_advice(
         contract_id: str,
-        user_id: str = Depends(_user_id_from_agent_key),
+        user_id: str = Depends(user_id_from_agent_key),
         session: Session = Depends(get_session),
     ) -> dict[str, object]:
         contract = _contract_for_user(session, contract_id, user_id)
@@ -390,14 +400,6 @@ def create_app(database_url: str = "sqlite:///shared_goals.db") -> FastAPI:
         }
 
     return app
-
-
-def _user_id_from_agent_key(
-    agent_key_id: str = Header(alias="X-Agent-Key-Id"),
-) -> str:
-    if agent_key_id != TEST_AGENT_KEY_ID:
-        raise HTTPException(status_code=401, detail={"code": "invalid_agent_key"})
-    return TEST_USER_ID
 
 
 def _moderation_status(payload: GoalCreate) -> str:
@@ -542,6 +544,16 @@ def _bootstrap_default_user(session_factory: sessionmaker[Session]) -> None:
                     id=TEST_USER_ID,
                     username="bongiozzo",
                     display_name="bongiozzo (I Am)",
+                    created_at=datetime.now(UTC),
+                )
+            )
+        agent_key = session.get(AgentKey, TEST_AGENT_KEY_ID)
+        if agent_key is None:
+            session.add(
+                AgentKey(
+                    id=TEST_AGENT_KEY_ID,
+                    user_id=TEST_USER_ID,
+                    is_active=True,
                     created_at=datetime.now(UTC),
                 )
             )
