@@ -23,6 +23,18 @@ SG=prod make run        # explicit prod run on the current machine
 SG=dev make run         # dev run on 0.0.0.0:8016
 ```
 
+Service lifecycle targets are prod-only and support two scopes:
+
+```bash
+make start SERVICE_SCOPE=system   # system service (default)
+make restart SERVICE_SCOPE=system
+make stop SERVICE_SCOPE=system
+
+make start SERVICE_SCOPE=user     # user service (no root install path)
+make restart SERVICE_SCOPE=user
+make stop SERVICE_SCOPE=user
+```
+
 The instance repo Makefile is prod-first, and `make run` uses only server bind settings. On `SG=dev`, the server enables the seed endpoint and points it at the repo `seed.json`. Trigger seeding from your client-side workflow with `SG=dev`.
 
 Authentication is KISS for MVP: agent keys live in the database and point to a user. The dev bootstrap path creates a default development user and agent key record automatically, so local development flows work without extra setup.
