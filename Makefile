@@ -109,7 +109,7 @@ install-service:
 		'WantedBy=multi-user.target' \
 		> "$$unit_file"; \
 	printf '%s\n' \
-		'$(SG_SUDOERS_USER) ALL=(root) NOPASSWD: $(SYSTEMCTL_BIN) daemon-reload, $(SYSTEMCTL_BIN) enable $(SG_SERVICE), $(SYSTEMCTL_BIN) start $(SG_SERVICE), $(SYSTEMCTL_BIN) stop $(SG_SERVICE), $(SYSTEMCTL_BIN) restart $(SG_SERVICE)' \
+		'$(SG_SUDOERS_USER) ALL=(root) NOPASSWD: /usr/bin/test -f $(SG_SERVICE_UNIT), $(SYSTEMCTL_BIN) daemon-reload, $(SYSTEMCTL_BIN) enable $(SG_SERVICE), $(SYSTEMCTL_BIN) start $(SG_SERVICE), $(SYSTEMCTL_BIN) stop $(SG_SERVICE), $(SYSTEMCTL_BIN) restart $(SG_SERVICE)' \
 		> "$$sudoers_file"; \
 	sudo -n install -D -m 0644 "$$unit_file" "$(SG_SERVICE_UNIT)"; \
 	sudo -n install -D -m 0440 "$$sudoers_file" "$(SG_SUDOERS_FILE)"; \
