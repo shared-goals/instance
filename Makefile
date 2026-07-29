@@ -11,17 +11,11 @@ SG ?= prod
 RUN_HOST ?= 0.0.0.0
 RUN_PORT ?= 8016
 SG_SERVICE ?= sg
-SG_SERVICE_SCOPE ?= system
-
-ifeq ($(SG_SERVICE_SCOPE),user)
-SG_SERVICE_UNIT ?= $(HOME)/.config/systemd/user/$(SG_SERVICE).service
-SYSTEMCTL := systemctl --user
-SERVICE_WANTED_BY := default.target
-else
 SG_SERVICE_UNIT ?= /etc/systemd/system/$(SG_SERVICE).service
-SYSTEMCTL := systemctl
-SERVICE_WANTED_BY := multi-user.target
-endif
+SG_SUDOERS_FILE ?= /etc/sudoers.d/$(SG_SERVICE)-service
+SG_SUDOERS_USER ?= $(shell id -un)
+SYSTEMCTL_BIN ?= /usr/bin/systemctl
+SYSTEMCTL := sudo -n $(SYSTEMCTL_BIN)
 
 ifeq ($(SG),dev)
 RUN_ENV = SHARED_GOALS_ENABLE_SEED_ENDPOINT=1 SHARED_GOALS_MVP_SEED_FILE=$(abspath $(SEED_FILE))
@@ -38,16 +32,16 @@ define require_prod_service_mode
 	fi
 endef
 
-define require_supported_service_scope
-	@if [ "$(SG_SERVICE_SCOPE)" != "system" ] && [ "$(SG_SERVICE_SCOPE)" != "user" ]; then \
-		echo "SG_SERVICE_SCOPE must be 'system' or 'user'."; \
+define require_systemctl
+	@if ! command -v systemctl >/dev/null 2>&1; then \
+		echo "systemctl is required for service management targets."; \
 		exit 1; \
 	fi
 endef
 
-define require_systemctl
-	@if ! command -v systemctl >/dev/null 2>&1; then \
-		echo "systemctl is required for service management targets."; \
+define require_sudo
+	@if ! command -v sudo >/dev/null 2>&1; then \
+		echo "sudo is required for service management targets."; \
 		exit 1; \
 	fi
 endef
@@ -60,10 +54,10 @@ help:
 	@printf "  make format            Format Python code with Ruff\n"
 	@printf "  make check             Run the commit-gate validation\n"
 	@printf "  make run               Start the API server (SG selects the default port; dev run enables seed endpoint)\n"
-	@printf "  make install-service   Install and enable service unit (prod only, SG_SERVICE_SCOPE=system|user)\n"
-	@printf "  make start             Start service (prod only, SG_SERVICE_SCOPE=system|user)\n"
-	@printf "  make stop              Stop service (prod only, SG_SERVICE_SCOPE=system|user)\n"
-	@printf "  make restart           Restart service (prod only, SG_SERVICE_SCOPE=system|user)\n"
+	@printf "  make install-service   Install and enable system service + passwordless sudo ops (prod only)\n"
+	@printf "  make start             Start system service with passwordless sudo (prod only)\n"
+	@printf "  make stop              Stop system service with passwordless sudo (prod only)\n"
+	@printf "  make restart           Restart system service with passwordless sudo (prod only)\n"
 
 acceptance:
 	@printf "Running HTTP acceptance tests...\n"
@@ -91,16 +85,12 @@ run:
 
 install-service:
 	$(require_prod_service_mode)
-	$(require_supported_service_scope)
 	$(require_systemctl)
+	$(require_sudo)
 	@set -e; \
-	if [ "$(SG_SERVICE_SCOPE)" = "system" ] && [ "$$(id -u)" -ne 0 ]; then \
-		echo "install-service must run as root."; \
-		exit 1; \
-	fi; \
-	if [ "$(SG_SERVICE_SCOPE)" = "user" ]; then \
-		mkdir -p "$$(dirname "$(SG_SERVICE_UNIT)")"; \
-	fi; \
+	unit_file="$$(mktemp)"; \
+	sudoers_file="$$(mktemp)"; \
+	trap 'rm -f "$$unit_file" "$$sudoers_file"' EXIT; \
 	printf '%s\n' \
 		'[Unit]' \
 		'Description=Shared Goals Instance API' \
@@ -116,29 +106,35 @@ install-service:
 		'Environment=SG=prod' \
 		'' \
 		'[Install]' \
-		'WantedBy=$(SERVICE_WANTED_BY)' \
-		> "$(SG_SERVICE_UNIT)"
+		'WantedBy=multi-user.target' \
+		> "$$unit_file"; \
+	printf '%s\n' \
+		'$(SG_SUDOERS_USER) ALL=(root) NOPASSWD: $(SYSTEMCTL_BIN) daemon-reload, $(SYSTEMCTL_BIN) enable $(SG_SERVICE), $(SYSTEMCTL_BIN) start $(SG_SERVICE), $(SYSTEMCTL_BIN) stop $(SG_SERVICE), $(SYSTEMCTL_BIN) restart $(SG_SERVICE)' \
+		> "$$sudoers_file"; \
+	sudo -n install -D -m 0644 "$$unit_file" "$(SG_SERVICE_UNIT)"; \
+	sudo -n install -D -m 0440 "$$sudoers_file" "$(SG_SUDOERS_FILE)"; \
+	sudo -n visudo -cf "$(SG_SUDOERS_FILE)" >/dev/null; \
 	$(SYSTEMCTL) daemon-reload
 	$(SYSTEMCTL) enable "$(SG_SERVICE)"
 
 start:
 	$(require_prod_service_mode)
-	$(require_supported_service_scope)
 	$(require_systemctl)
-	@if ! $(SYSTEMCTL) list-unit-files --type=service | awk '{print $$1}' | grep -Fxq "$(SG_SERVICE).service"; then \
+	$(require_sudo)
+	@if ! sudo -n test -f "$(SG_SERVICE_UNIT)"; then \
 		echo "Service $(SG_SERVICE).service not found. Installing..."; \
-		$(MAKE) install-service SG=prod SG_SERVICE="$(SG_SERVICE)" RUN_PORT="$(RUN_PORT)" SG_SERVICE_SCOPE="$(SG_SERVICE_SCOPE)"; \
+		$(MAKE) install-service SG=prod SG_SERVICE="$(SG_SERVICE)" RUN_PORT="$(RUN_PORT)"; \
 	fi
 	$(SYSTEMCTL) start "$(SG_SERVICE)"
 
 stop:
 	$(require_prod_service_mode)
-	$(require_supported_service_scope)
 	$(require_systemctl)
+	$(require_sudo)
 	$(SYSTEMCTL) stop "$(SG_SERVICE)"
 
 restart:
 	$(require_prod_service_mode)
-	$(require_supported_service_scope)
 	$(require_systemctl)
+	$(require_sudo)
 	$(SYSTEMCTL) restart "$(SG_SERVICE)"

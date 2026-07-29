@@ -23,17 +23,16 @@ SG=prod make run        # explicit prod run on the current machine
 SG=dev make run         # dev run on 0.0.0.0:8016
 ```
 
-Service lifecycle targets are prod-only and support two scopes:
+Service lifecycle targets are prod-only:
 
 ```bash
-make start SERVICE_SCOPE=system   # system service (default)
-make restart SERVICE_SCOPE=system
-make stop SERVICE_SCOPE=system
-
-make start SERVICE_SCOPE=user     # user service (no root install path)
-make restart SERVICE_SCOPE=user
-make stop SERVICE_SCOPE=user
+make install-service
+make start
+make restart
+make stop
 ```
+
+`make install-service` installs the system service unit and a sudoers rule for passwordless service operations on that unit. After that, `make start`, `make stop`, and `make restart` use `sudo -n` for the service commands.
 
 The instance repo Makefile is prod-first, and `make run` uses only server bind settings. On `SG=dev`, the server enables the seed endpoint and points it at the repo `seed.json`. Trigger seeding from your client-side workflow with `SG=dev`.
 
