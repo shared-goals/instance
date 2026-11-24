@@ -98,3 +98,122 @@ def test_agent_can_log_compass_commit_against_contract(client):
     assert contracts_response.status_code == 200
     contracts = contracts_response.json()["contracts"]
     assert contracts[0]["latest_next_step"] == "Submit the first small patch."
+
+
+def _goal_and_contract(client, goal_id: str, contract_payload: dict | None = None) -> str:
+    """Helper: create a goal + active contract, return the contract id."""
+    goal_response = client.post(
+        "/api/v1/goals",
+        json={
+            "goal_id": goal_id,
+            "title": f"Practice {goal_id} together",
+            "description": "Build a steady shared habit for this goal.",
+            "visibility": "public",
+            "user_approved": True,
+        },
+    )
+    assert goal_response.status_code == 201
+
+    contract_response = client.post(
+        f"/api/v1/goals/{goal_id}/contracts",
+        headers=TEST_AGENT_HEADERS,
+        json=contract_payload or {"cadence": "weekly", "time_minutes": 45, "user_approved": True},
+    )
+    assert contract_response.status_code == 201
+    return str(contract_response.json()["contract_id"])
+
+
+def test_planning_commit_keeps_done_null_and_reports_planning_kind(client):
+    # A planning commit carries no completed work: `done` must stay NULL and must
+    # NOT be fabricated from the previous next_step.
+    contract_id = _goal_and_contract(client, "sg-planning-kind")
+
+    first_response = client.post(
+        f"/api/v1/contracts/{contract_id}/commits",
+        headers=TEST_AGENT_HEADERS,
+        json={
+            "time_minutes": 45,
+            "done": "Completed the first platform step.",
+            "next_step": "Draft the follow-up plan.",
+            "user_approved": True,
+        },
+    )
+    assert first_response.status_code == 201
+    assert first_response.json()["kind"] == "report"
+
+    planning_response = client.post(
+        f"/api/v1/contracts/{contract_id}/commits",
+        headers=TEST_AGENT_HEADERS,
+        json={
+            "kind": "planning",
+            "done": None,
+            "next_step": "step A\nstep B",
+            "user_approved": True,
+        },
+    )
+
+    assert planning_response.status_code == 201
+    planning = planning_response.json()
+    assert planning["kind"] == "planning"
+    # the phantom-done fallback is gone: done stays NULL
+    assert planning["done"] is None
+    assert planning["next_step"] == "step A\nstep B"
+    assert planning["time_minutes"] is None
+
+
+def test_commit_defaults_to_report_kind(client):
+    contract_id = _goal_and_contract(client, "sg-kind-default")
+
+    response = client.post(
+        f"/api/v1/contracts/{contract_id}/commits",
+        headers=TEST_AGENT_HEADERS,
+        json={
+            "time_minutes": 30,
+            "done": "Completed a default-kind step.",
+            "next_step": "Pick the next default step.",
+            "user_approved": True,
+        },
+    )
+
+    assert response.status_code == 201
+    assert response.json()["kind"] == "report"
+
+
+def test_report_commit_with_null_done_stays_null(client):
+    # The old fallback prefilled `done` from the contract's latest next_step;
+    # a report commit with done=None must now store NULL.
+    contract_id = _goal_and_contract(client, "sg-no-fallback")
+
+    seed = client.post(
+        f"/api/v1/contracts/{contract_id}/commits",
+        headers=TEST_AGENT_HEADERS,
+        json={
+            "done": "Seeded work.",
+            "next_step": "Pending next step.",
+            "user_approved": True,
+        },
+    )
+    assert seed.status_code == 201
+    assert seed.json()["done"] == "Seeded work."
+
+    response = client.post(
+        f"/api/v1/contracts/{contract_id}/commits",
+        headers=TEST_AGENT_HEADERS,
+        json={"kind": "report", "done": None, "user_approved": True},
+    )
+
+    assert response.status_code == 201
+    assert response.json()["done"] is None
+    assert response.json()["kind"] == "report"
+
+
+def test_invalid_commit_kind_is_rejected(client):
+    contract_id = _goal_and_contract(client, "sg-kind-invalid")
+
+    response = client.post(
+        f"/api/v1/contracts/{contract_id}/commits",
+        headers=TEST_AGENT_HEADERS,
+        json={"kind": "bogus", "done": "Some work.", "user_approved": True},
+    )
+
+    assert response.status_code == 422

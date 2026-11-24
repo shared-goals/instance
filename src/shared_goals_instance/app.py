@@ -53,6 +53,7 @@ class ContractUpdate(BaseModel):
 
 class CommitCreate(BaseModel):
     time_minutes: int | None = Field(default=None, ge=0)
+    kind: str = Field(default="report", pattern="^(report|planning)$")
     done: str | None = None
     next_step: str | None = None
     happy_moment: str | None = None
@@ -343,12 +344,15 @@ def create_app(database_url: str = "sqlite:///shared_goals.db") -> FastAPI:
     ) -> dict[str, object]:
         _require_user_approval(payload.user_approved)
         contract = _contract_for_user(session, contract_id, user_id)
-        done = payload.done or _latest_next_step(session, contract.id)
+        # No fallback: a commit records what the client actually reported. A
+        # planning commit sends done=None and must stay NULL, otherwise the feed
+        # shows phantom completed work inherited from the previous next_step.
         commit = Commit(
             id=str(uuid4()),
             contract_id=contract.id,
             time_minutes=payload.time_minutes,
-            done=done,
+            kind=payload.kind,
+            done=payload.done,
             next_step=payload.next_step,
             happy_moment=str(payload.happy_moment or "").strip() or None,
             is_public=payload.is_public,
@@ -821,6 +825,7 @@ def _commit_response(commit: Commit) -> dict[str, object]:
         "time_minutes": commit.time_minutes,
         "done": commit.done,
         "next_step": commit.next_step,
+        "kind": commit.kind,
         "happy_moment": commit.happy_moment,
         "is_public": commit.is_public,
         "created_at": commit.created_at.isoformat(),
@@ -838,6 +843,15 @@ def _ensure_commit_schema(engine, database_url: str) -> None:
         if "happy_moment" not in columns:
             connection.execute(
                 text("ALTER TABLE commits ADD COLUMN happy_moment VARCHAR")
+            )
+        if "kind" not in columns:
+            # Existing rows read as reports: only a commit that says it is
+            # planning is one, so the DEFAULT backfills history correctly.
+            connection.execute(
+                text(
+                    "ALTER TABLE commits ADD COLUMN kind "
+                    "VARCHAR NOT NULL DEFAULT 'report'"
+                )
             )
 
         needs_legacy_migration = (
