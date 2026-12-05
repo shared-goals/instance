@@ -5,6 +5,7 @@ TEST_USER_ID = "00000000-0000-4000-8000-000000000001"
 def test_agent_can_join_goal_with_contract_and_reduce_time(client):
     goal_response = client.post(
         "/api/v1/goals",
+        headers=TEST_AGENT_HEADERS,
         json={
             "title": "Practice programming together",
             "description": "Build a steady computer club practice habit.",
@@ -49,6 +50,7 @@ def test_agent_can_join_goal_with_contract_and_reduce_time(client):
 def test_agent_can_log_compass_commit_against_contract(client):
     goal_response = client.post(
         "/api/v1/goals",
+        headers=TEST_AGENT_HEADERS,
         json={
             "goal_id": "sg-oss-coding",
             "title": "Contribute to open source together",
@@ -100,10 +102,13 @@ def test_agent_can_log_compass_commit_against_contract(client):
     assert contracts[0]["latest_next_step"] == "Submit the first small patch."
 
 
-def _goal_and_contract(client, goal_id: str, contract_payload: dict | None = None) -> str:
+def _goal_and_contract(
+    client, goal_id: str, contract_payload: dict | None = None
+) -> str:
     """Helper: create a goal + active contract, return the contract id."""
     goal_response = client.post(
         "/api/v1/goals",
+        headers=TEST_AGENT_HEADERS,
         json={
             "goal_id": goal_id,
             "title": f"Practice {goal_id} together",
@@ -117,7 +122,8 @@ def _goal_and_contract(client, goal_id: str, contract_payload: dict | None = Non
     contract_response = client.post(
         f"/api/v1/goals/{goal_id}/contracts",
         headers=TEST_AGENT_HEADERS,
-        json=contract_payload or {"cadence": "weekly", "time_minutes": 45, "user_approved": True},
+        json=contract_payload
+        or {"cadence": "weekly", "time_minutes": 45, "user_approved": True},
     )
     assert contract_response.status_code == 201
     return str(contract_response.json()["contract_id"])

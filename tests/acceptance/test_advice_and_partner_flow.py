@@ -4,6 +4,7 @@ TEST_AGENT_HEADERS = {"X-Agent-Key-Id": "test-agent-key"}
 def test_agent_can_request_recommendation_style_advice_for_compass(client):
     goal_response = client.post(
         "/api/v1/goals",
+        headers=TEST_AGENT_HEADERS,
         json={
             "goal_id": "sg-computer-club",
             "title": "Start a computer club",

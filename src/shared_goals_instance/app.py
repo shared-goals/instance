@@ -1,7 +1,8 @@
 import json
 import logging
 import os
-from collections.abc import Iterator
+from collections.abc import AsyncIterator, Iterator
+from contextlib import asynccontextmanager
 from datetime import UTC, datetime
 from pathlib import Path
 from typing import Literal
@@ -94,16 +95,25 @@ def create_app(database_url: str = "sqlite:///shared_goals.db") -> FastAPI:
     _ensure_commit_schema(engine, database_url)
     _bootstrap_default_user(session_factory)
 
-    app = FastAPI(title="Shared Goals Instance")
+    @asynccontextmanager
+    async def lifespan(_: FastAPI) -> AsyncIterator[None]:
+        yield
+        engine.dispose()
+
+    app = FastAPI(title="Shared Goals Instance", lifespan=lifespan)
 
     def get_session() -> Iterator[Session]:
         with session_factory() as session:
             yield session
 
     def user_id_from_agent_key(
-        agent_key_id: str = Header(alias="X-Agent-Key-Id"),
+        agent_key_id: str | None = Header(default=None, alias="X-Agent-Key-Id"),
         session: Session = Depends(get_session),
     ) -> str:
+        # A missing header must read as "no key" (401), not as a pydantic
+        # validation error (422): the auth contract is uniform for every route.
+        if agent_key_id is None:
+            raise HTTPException(status_code=401, detail={"code": "invalid_agent_key"})
         agent_key = session.get(AgentKey, agent_key_id)
         if agent_key is None or not agent_key.is_active:
             raise HTTPException(status_code=401, detail={"code": "invalid_agent_key"})
@@ -112,9 +122,15 @@ def create_app(database_url: str = "sqlite:///shared_goals.db") -> FastAPI:
     @app.get("/api/v1/goals")
     def list_goals(
         query: str | None = Query(default=None),
+        # Catalog reads are agent-facing: every route behind the public
+        # ingress demands an agent key, and the catalog stays public-only
+        # (PRD: "simple catalog search over public goals").
+        _user_id: str = Depends(user_id_from_agent_key),
         session: Session = Depends(get_session),
     ) -> dict[str, list[dict[str, object]]]:
-        statement: Select[tuple[Goal]] = select(Goal)
+        statement: Select[tuple[Goal]] = select(Goal).where(
+            Goal.visibility == "public"
+        )
         if query:
             pattern = f"%{query}%"
             statement = statement.where(
@@ -126,6 +142,7 @@ def create_app(database_url: str = "sqlite:///shared_goals.db") -> FastAPI:
     @app.post("/api/v1/goals", status_code=201)
     def create_goal(
         payload: GoalCreate,
+        _user_id: str = Depends(user_id_from_agent_key),
         session: Session = Depends(get_session),
     ) -> dict[str, object]:
         _require_user_approval(payload.user_approved)
@@ -872,7 +889,8 @@ def _ensure_commit_schema(engine, database_url: str) -> None:
                         source_ref VARCHAR,
                         created_at DATETIME NOT NULL,
                         PRIMARY KEY (id),
-                        FOREIGN KEY(contract_id) REFERENCES contracts (id) ON DELETE CASCADE
+                        FOREIGN KEY(contract_id) REFERENCES contracts (id)
+                        ON DELETE CASCADE
                     )
                     """
                 )

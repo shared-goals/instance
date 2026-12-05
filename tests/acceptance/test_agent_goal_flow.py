@@ -1,6 +1,10 @@
+TEST_AGENT_HEADERS = {"X-Agent-Key-Id": "test-agent-key"}
+
+
 def test_agent_can_create_and_find_public_goal(client):
     create_response = client.post(
         "/api/v1/goals",
+        headers=TEST_AGENT_HEADERS,
         json={
             "title": "Start a computer club",
             "description": (
@@ -20,7 +24,9 @@ def test_agent_can_create_and_find_public_goal(client):
     assert created_goal["moderation_status"] == "approved"
     assert created_goal["created_at"]
 
-    search_response = client.get("/api/v1/goals", params={"query": "computer"})
+    search_response = client.get(
+        "/api/v1/goals", headers=TEST_AGENT_HEADERS, params={"query": "computer"}
+    )
 
     assert search_response.status_code == 200
     goals = search_response.json()["goals"]
@@ -31,6 +37,7 @@ def test_agent_can_create_and_find_public_goal(client):
 def test_public_competitive_goal_is_rejected(client):
     response = client.post(
         "/api/v1/goals",
+        headers=TEST_AGENT_HEADERS,
         json={
             "title": "Beat everyone in the city",
             "description": "A public competition to rank people by wins.",
@@ -48,6 +55,7 @@ def test_public_competitive_goal_is_rejected(client):
 def test_unapproved_goal_creation_is_rejected(client):
     response = client.post(
         "/api/v1/goals",
+        headers=TEST_AGENT_HEADERS,
         json={
             "title": "Practice music together",
             "description": "Build a shared music practice habit.",

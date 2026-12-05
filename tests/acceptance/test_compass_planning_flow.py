@@ -4,6 +4,7 @@ TEST_AGENT_HEADERS = {"X-Agent-Key-Id": "test-agent-key"}
 def test_agent_can_list_joined_contracts_for_compass_planning(client):
     goal_response = client.post(
         "/api/v1/goals",
+        headers=TEST_AGENT_HEADERS,
         json={
             "goal_id": "sg-oss-coding",
             "title": "Contribute to open source together",
@@ -45,6 +46,7 @@ def test_agent_can_list_joined_contracts_for_compass_planning(client):
 def test_agent_can_fetch_platform_compass_next_steps(client):
     goal_response = client.post(
         "/api/v1/goals",
+        headers=TEST_AGENT_HEADERS,
         json={
             "goal_id": "sg-oss-coding",
             "title": "Contribute to open source together",
