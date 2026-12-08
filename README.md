@@ -65,6 +65,20 @@ make run
 
 TDD flow: write or update the HTTP acceptance test first, run the focused target and see it fail, implement the smallest behavior, rerun the same target, then run `make check` before committing. Use `make format` for mechanical Python formatting.
 
+## API
+
+Every `/api/v1` endpoint requires the `X-Agent-Key-Id` header naming an active agent key. A missing, unknown, or inactive key returns `401` with `{"detail": {"code": "invalid_agent_key"}}`.
+
+| Method | Path          | Body / Result |
+| ------ | ------------- | ------------- |
+| GET    | `/api/v1/me`  | The authenticated profile: `{id, username, display_name, public_repo}`. |
+| PATCH  | `/api/v1/me`  | `{"public_repo": "https://github.com/user/repo"}` → the updated profile. `max_length=512`; the value must match `^https?://\S+$` or the request is `422`. `{"public_repo": null}` clears it. |
+| GET    | `/api/v1/texts` | `{"texts": [{username, display_name, public_repo}]}` — users who set a `public_repo`, ordered by username. |
+
+`/texts` is the public text directory: it lists which user publishes from which repository, and deliberately exposes only username, display name, and repo URL — never user ids, goals, or commits. A user who has not set `public_repo` does not appear in it.
+
+Existing databases are upgraded on boot: `create_app` adds the nullable `users.public_repo` column when it is missing (SQLite only, next to the existing commit-schema ensure step), leaving rows untouched.
+
 ## MVP Scope
 
 The first implementation slice supports agent-facing goal creation and simple catalog search under `/api/v1`. Additional behavior should land through HTTP-level acceptance tests first.

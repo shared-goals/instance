@@ -1,6 +1,7 @@
 import json
 import logging
 import os
+import re
 from collections.abc import AsyncIterator, Iterator
 from contextlib import asynccontextmanager
 from datetime import UTC, datetime
@@ -9,7 +10,7 @@ from typing import Literal
 from uuid import uuid4
 
 from fastapi import Depends, FastAPI, Header, HTTPException, Query
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, Field, field_validator
 from sqlalchemy import Select, create_engine, or_, select, text
 from sqlalchemy.exc import SQLAlchemyError
 from sqlalchemy.orm import Session, sessionmaker
@@ -28,6 +29,9 @@ TEST_AGENT_KEY_ID = "test-agent-key"
 TEST_USER_ID = "00000000-0000-4000-8000-000000000001"
 VALID_DIMENSIONS = ("faith", "will", "feeling", "mind")
 DEFAULT_DIMENSION_ORDER = list(VALID_DIMENSIONS)
+# Scheme + authority, no whitespace: enough to keep junk out of a URL that
+# clients render as a link.
+_PUBLIC_REPO_PATTERN = re.compile(r"^https?://\S+$")
 logger = logging.getLogger("shared_goals_instance")
 
 
@@ -63,6 +67,21 @@ class CommitCreate(BaseModel):
     user_approved: bool
 
 
+class ProfileUpdate(BaseModel):
+    # None clears the repo (user opts out of the /texts directory); anything
+    # else must be a real http(s) URL so the directory only ever links out.
+    public_repo: str | None = Field(default=None, max_length=512)
+
+    @field_validator("public_repo")
+    @classmethod
+    def _validate_public_repo_url(cls, value: str | None) -> str | None:
+        if value is None:
+            return None
+        if not _PUBLIC_REPO_PATTERN.match(value):
+            raise ValueError("public_repo must be an http(s) URL")
+        return value
+
+
 class SeedGoalItem(BaseModel):
     goal_id: str = Field(min_length=1)
     title: str = Field(min_length=1)
@@ -93,6 +112,7 @@ def create_app(database_url: str = "sqlite:///shared_goals.db") -> FastAPI:
     session_factory = sessionmaker(bind=engine, expire_on_commit=False)
     Base.metadata.create_all(bind=engine)
     _ensure_commit_schema(engine, database_url)
+    _ensure_user_public_repo(engine, database_url)
     _bootstrap_default_user(session_factory)
 
     @asynccontextmanager
@@ -101,6 +121,9 @@ def create_app(database_url: str = "sqlite:///shared_goals.db") -> FastAPI:
         engine.dispose()
 
     app = FastAPI(title="Shared Goals Instance", lifespan=lifespan)
+    # Exposed so tests can open the same tmp database file to stage rows that
+    # no seed endpoint can produce (extra users for the /texts directory).
+    app.state.database_url = database_url
 
     def get_session() -> Iterator[Session]:
         with session_factory() as session:
@@ -418,6 +441,59 @@ def create_app(database_url: str = "sqlite:///shared_goals.db") -> FastAPI:
             "recommended_next_steps": recommendations,
             "source": "partner_stub" if partner_id else "platform",
             "subscription_required": False,
+        }
+
+    @app.get("/api/v1/me")
+    def get_me(
+        user_id: str = Depends(user_id_from_agent_key),
+        session: Session = Depends(get_session),
+    ) -> dict[str, object]:
+        # A valid key always maps to a user (FK), but a hand-edited database can
+        # break that invariant, so the lookup still needs a 404 path.
+        user = session.get(User, user_id)
+        if user is None:
+            raise HTTPException(status_code=404, detail={"code": "user_not_found"})
+        return _profile_response(user)
+
+    @app.patch("/api/v1/me")
+    def update_me(
+        payload: ProfileUpdate,
+        user_id: str = Depends(user_id_from_agent_key),
+        session: Session = Depends(get_session),
+    ) -> dict[str, object]:
+        user = session.get(User, user_id)
+        if user is None:
+            raise HTTPException(status_code=404, detail={"code": "user_not_found"})
+
+        if "public_repo" in payload.model_fields_set:
+            # Explicit null clears the value: the user leaves the text directory.
+            user.public_repo = payload.public_repo
+
+        session.commit()
+        return _profile_response(user)
+
+    @app.get("/api/v1/texts")
+    def list_texts(
+        _user_id: str = Depends(user_id_from_agent_key),
+        session: Session = Depends(get_session),
+    ) -> dict[str, list[dict[str, object]]]:
+        # The directory is agent-facing like every other route, but it exposes
+        # identity + repo URL only: no user id, no goals, no commits.
+        statement = (
+            select(User.username, User.display_name, User.public_repo)
+            .where(User.public_repo.is_not(None))
+            .order_by(User.username)
+        )
+        rows = session.execute(statement).all()
+        return {
+            "texts": [
+                {
+                    "username": username,
+                    "display_name": display_name,
+                    "public_repo": public_repo,
+                }
+                for username, display_name, public_repo in rows
+            ]
         }
 
     return app
@@ -819,6 +895,15 @@ def _seed_mvp_entities(
     }
 
 
+def _profile_response(user: User) -> dict[str, object]:
+    return {
+        "id": user.id,
+        "username": user.username,
+        "display_name": user.display_name,
+        "public_repo": user.public_repo,
+    }
+
+
 def _partner_id(goal: Goal) -> str | None:
     text = f"{goal.id} {goal.title} {goal.description}".lower()
     if "computer club" in text:
@@ -847,6 +932,20 @@ def _commit_response(commit: Commit) -> dict[str, object]:
         "is_public": commit.is_public,
         "created_at": commit.created_at.isoformat(),
     }
+
+
+def _ensure_user_public_repo(engine, database_url: str) -> None:
+    if not database_url.startswith("sqlite"):
+        return
+
+    with engine.begin() as connection:
+        columns = {
+            row[1] for row in connection.execute(text("PRAGMA table_info(users)"))
+        }
+        if "public_repo" not in columns:
+            # NULL on existing rows: a user who never set a repo publishes
+            # nothing, so the backfill needs no value.
+            connection.execute(text("ALTER TABLE users ADD COLUMN public_repo TEXT"))
 
 
 def _ensure_commit_schema(engine, database_url: str) -> None:
