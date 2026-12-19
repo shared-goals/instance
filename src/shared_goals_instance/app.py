@@ -274,11 +274,21 @@ def create_app(database_url: str = "sqlite:///shared_goals.db") -> FastAPI:
 
         for contract, goal in rows:
             latest_commit = _latest_commit_for_contract(session, contract.id)
-            if latest_commit is None:
-                continue
-
-            next_step_text = str(latest_commit.next_step or "").strip()
-            if not next_step_text:
+            published = _instruction_responses(
+                session, _published_instructions(session, contract.id)
+            )
+            # The partner owner's own drafts for other members' Contracts on the
+            # same goal wait here for the owner's approval.
+            drafts = _instruction_responses(
+                session, _drafts_for_owner(session, user_id, goal.id, contract.id)
+            )
+            next_step_text = (
+                str(latest_commit.next_step or "").strip() if latest_commit else ""
+            )
+            # A Contract enters the compass with a next step, an Instruction the
+            # member has not completed, or a draft waiting for the owner.
+            open_instructions = [i for i in published if i["status"] != "completed"]
+            if not next_step_text and not open_instructions and not drafts:
                 continue
 
             # The sphere is the member's own choice on the Contract. A Contract
@@ -299,16 +309,11 @@ def create_app(database_url: str = "sqlite:///shared_goals.db") -> FastAPI:
                     "time_minutes": contract.time_minutes,
                 },
                 "next_step_text": next_step_text,
-                "happy_moment": latest_commit.happy_moment,
-                "instructions": _instruction_responses(
-                    session, _published_instructions(session, contract.id)
-                ),
+                "happy_moment": latest_commit.happy_moment if latest_commit else None,
+                "instructions": published,
             }
-            # The partner owner's own drafts for other members' Contracts on the
-            # same goal wait here for the owner's approval.
-            drafts = _drafts_for_owner(session, user_id, goal.id, contract.id)
             if drafts:
-                item["drafts"] = _instruction_responses(session, drafts)
+                item["drafts"] = drafts
             groups[assigned_dimension].append(item)
 
         dimensions = [

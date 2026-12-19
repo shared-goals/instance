@@ -266,7 +266,6 @@ def test_compass_shows_instructions_to_the_member_and_drafts_to_the_owner(
         },
     ).json()
     for headers, contract_id in (
-        (member_headers, contract["contract_id"]),
         (OWNER_HEADERS, owner_contract["contract_id"]),
     ):
         assert (
@@ -277,6 +276,8 @@ def test_compass_shows_instructions_to_the_member_and_drafts_to_the_owner(
             ).status_code
             == 201
         )
+    # The member's Contract has no Commit and no next step: the Instruction
+    # alone must bring the goal into the member's compass.
     draft_id = _create_draft(client, contract["contract_id"]).json()["instruction_id"]
     second_id = _create_draft(client, contract["contract_id"]).json()["instruction_id"]
     client.patch(
