@@ -18,7 +18,12 @@ def test_agent_can_request_recommendation_style_advice_for_compass(client):
     contract_response = client.post(
         "/api/v1/goals/sg-computer-club/contracts",
         headers=TEST_AGENT_HEADERS,
-        json={"cadence": "weekly", "time_minutes": 60, "user_approved": True},
+        json={
+            "cadence": "weekly",
+            "time_minutes": 60,
+            "dimension": "mind",
+            "user_approved": True,
+        },
     )
     assert contract_response.status_code == 201
     contract_id = contract_response.json()["contract_id"]

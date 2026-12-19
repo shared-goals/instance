@@ -19,7 +19,12 @@ def test_agent_can_list_joined_contracts_for_compass_planning(client):
     contract_response = client.post(
         "/api/v1/goals/sg-oss-coding/contracts",
         headers=TEST_AGENT_HEADERS,
-        json={"cadence": "weekly", "time_minutes": 45, "user_approved": True},
+        json={
+            "cadence": "weekly",
+            "time_minutes": 45,
+            "dimension": "will",
+            "user_approved": True,
+        },
     )
     assert contract_response.status_code == 201
     contract_id = contract_response.json()["contract_id"]
@@ -36,6 +41,7 @@ def test_agent_can_list_joined_contracts_for_compass_planning(client):
             "goal_title": "Contribute to open source together",
             "cadence": "weekly",
             "time_minutes": 45,
+            "dimension": "will",
             "is_active": True,
             "latest_next_step": None,
         }
@@ -60,7 +66,12 @@ def test_agent_can_fetch_platform_compass_next_steps(client):
     contract_response = client.post(
         "/api/v1/goals/sg-oss-coding/contracts",
         headers=TEST_AGENT_HEADERS,
-        json={"cadence": "weekly", "time_minutes": 45, "user_approved": True},
+        json={
+            "cadence": "weekly",
+            "time_minutes": 45,
+            "dimension": "will",
+            "user_approved": True,
+        },
     )
     assert contract_response.status_code == 201
     contract_id = contract_response.json()["contract_id"]

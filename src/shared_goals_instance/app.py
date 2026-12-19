@@ -21,7 +21,6 @@ from shared_goals_instance.models import (
     Commit,
     Contract,
     Goal,
-    GoalDimension,
     User,
 )
 
@@ -47,6 +46,7 @@ class GoalCreate(BaseModel):
 class ContractCreate(BaseModel):
     cadence: Literal["daily", "weekly", "monthly", "occasionally"]
     time_minutes: int | None = Field(default=None, ge=0)
+    dimension: Literal["faith", "will", "feeling", "mind"]
     user_approved: bool
 
 
@@ -86,10 +86,9 @@ class SeedGoalItem(BaseModel):
     goal_id: str = Field(min_length=1)
     title: str = Field(min_length=1)
     description: str = Field(min_length=1)
-    dimensions: list[Literal["faith", "will", "feeling", "mind"]] = Field(
-        min_length=1
-    )
     hours_per_week: int = Field(ge=0)
+    # The one sphere of the Contract the seed creates for this goal.
+    dimension: Literal["faith", "will", "feeling", "mind"]
     next_steps: list[str] = Field(default_factory=list)
 
 
@@ -113,6 +112,7 @@ def create_app(database_url: str = "sqlite:///shared_goals.db") -> FastAPI:
     Base.metadata.create_all(bind=engine)
     _ensure_commit_schema(engine, database_url)
     _ensure_user_public_repo(engine, database_url)
+    _ensure_contract_dimension(engine, database_url)
     _bootstrap_default_user(session_factory)
 
     @asynccontextmanager
@@ -151,9 +151,7 @@ def create_app(database_url: str = "sqlite:///shared_goals.db") -> FastAPI:
         _user_id: str = Depends(user_id_from_agent_key),
         session: Session = Depends(get_session),
     ) -> dict[str, list[dict[str, object]]]:
-        statement: Select[tuple[Goal]] = select(Goal).where(
-            Goal.visibility == "public"
-        )
+        statement: Select[tuple[Goal]] = select(Goal).where(Goal.visibility == "public")
         if query:
             pattern = f"%{query}%"
             statement = statement.where(
@@ -227,7 +225,6 @@ def create_app(database_url: str = "sqlite:///shared_goals.db") -> FastAPI:
         user_id: str = Depends(user_id_from_agent_key),
         session: Session = Depends(get_session),
     ) -> dict[str, object]:
-        goal_dimensions = _goal_dimension_map(session)
         last_fed_by_dimension = _dimension_last_fed_map(session, user_id)
         hunger_order = _dimension_hunger_order(
             last_fed_by_dimension,
@@ -254,16 +251,13 @@ def create_app(database_url: str = "sqlite:///shared_goals.db") -> FastAPI:
             if not next_step_text:
                 continue
 
-            joined_dimensions = [
-                dim for dim in goal_dimensions.get(goal.id, []) if dim in hunger_rank
-            ]
-            if not joined_dimensions:
+            # The sphere is the member's own choice on the Contract. A Contract
+            # without a valid sphere (a legacy row whose goal had none) has no
+            # place in the compass.
+            if contract.dimension not in hunger_rank:
                 continue
 
-            assigned_dimension = min(
-                joined_dimensions,
-                key=lambda dim: hunger_rank[dim],
-            )
+            assigned_dimension = str(contract.dimension)
 
             item = {
                 "contract_id": contract.id,
@@ -348,6 +342,7 @@ def create_app(database_url: str = "sqlite:///shared_goals.db") -> FastAPI:
             user_id=user_id,
             cadence=payload.cadence,
             time_minutes=payload.time_minutes,
+            dimension=payload.dimension,
             is_active=True,
             created_at=datetime.now(UTC),
         )
@@ -560,6 +555,7 @@ def _contract_response(contract: Contract) -> dict[str, object]:
         "user_id": contract.user_id,
         "cadence": contract.cadence,
         "time_minutes": contract.time_minutes,
+        "dimension": contract.dimension,
         "is_active": contract.is_active,
         "created_at": contract.created_at.isoformat(),
     }
@@ -577,6 +573,7 @@ def _compass_contract_response(
         "goal_title": goal.title,
         "cadence": contract.cadence,
         "time_minutes": contract.time_minutes,
+        "dimension": contract.dimension,
         "is_active": contract.is_active,
         "latest_next_step": _latest_next_step(session, contract.id),
     }
@@ -663,9 +660,7 @@ def _dimension_last_fed_map(
 ) -> dict[str, datetime | None]:
     last_fed: dict[str, datetime | None] = {dim: None for dim in VALID_DIMENSIONS}
     statement = (
-        select(GoalDimension.dimension, Commit.created_at)
-        .join(Goal, GoalDimension.goal_id == Goal.id)
-        .join(Contract, Contract.goal_id == Goal.id)
+        select(Contract.dimension, Commit.created_at)
         .join(Commit, Commit.contract_id == Contract.id)
         .where(Contract.user_id == user_id)
         .order_by(Commit.created_at.desc())
@@ -697,14 +692,6 @@ def _dimension_hunger_order(
 
 def _iso_or_none(value: datetime | None) -> str | None:
     return value.isoformat() if value is not None else None
-
-
-def _goal_dimension_map(session: Session) -> dict[str, list[str]]:
-    mapping: dict[str, list[str]] = {}
-    rows = session.scalars(select(GoalDimension).order_by(GoalDimension.goal_id)).all()
-    for row in rows:
-        mapping.setdefault(row.goal_id, []).append(row.dimension)
-    return mapping
 
 
 def _load_seed_payload() -> SeedPayload:
@@ -780,7 +767,6 @@ def _seed_mvp_entities(
     contracts_created = 0
     commits_created = 0
     commits_removed = 0
-    dimensions_created = 0
 
     for item in shared_goals:
         goal_id = item.goal_id
@@ -797,19 +783,6 @@ def _seed_mvp_entities(
             )
             session.add(goal)
             goals_created += 1
-
-        existing_dims = {
-            row.dimension
-            for row in session.scalars(
-                select(GoalDimension).where(GoalDimension.goal_id == goal_id)
-            ).all()
-        }
-        for dimension in item.dimensions:
-            dim = str(dimension).strip().lower()
-            if dim not in VALID_DIMENSIONS or dim in existing_dims:
-                continue
-            session.add(GoalDimension(goal_id=goal_id, dimension=dim))
-            dimensions_created += 1
 
         contract = session.scalar(
             select(Contract)
@@ -828,6 +801,7 @@ def _seed_mvp_entities(
                 user_id=user_id,
                 cadence="weekly",
                 time_minutes=int(item.hours_per_week) * 60,
+                dimension=item.dimension,
                 is_active=True,
                 created_at=now,
             )
@@ -888,7 +862,6 @@ def _seed_mvp_entities(
         "user_created": user_created,
         "user_updated": user_updated,
         "goals_created": goals_created,
-        "dimensions_created": dimensions_created,
         "contracts_created": contracts_created,
         "commits_created": commits_created,
         "commits_removed": commits_removed,
@@ -948,6 +921,47 @@ def _ensure_user_public_repo(engine, database_url: str) -> None:
             connection.execute(text("ALTER TABLE users ADD COLUMN public_repo TEXT"))
 
 
+def _ensure_contract_dimension(engine, database_url: str) -> None:
+    """Move the sphere from the Goal to the Contract, once, for old databases.
+
+    Each existing Contract takes one sphere of its goal (the alphabetically
+    first of the goal's spheres); then the goal's sphere table is dropped. A
+    rerun finds the column in place and changes nothing.
+    """
+    if not database_url.startswith("sqlite"):
+        return
+
+    with engine.begin() as connection:
+        columns = {
+            row[1] for row in connection.execute(text("PRAGMA table_info(contracts)"))
+        }
+        tables = {
+            row[0]
+            for row in connection.execute(
+                text("SELECT name FROM sqlite_master WHERE type = 'table'")
+            )
+        }
+        if "dimension" not in columns:
+            connection.execute(
+                text("ALTER TABLE contracts ADD COLUMN dimension VARCHAR")
+            )
+        if "goal_dimensions" in tables:
+            connection.execute(
+                text(
+                    """
+                    UPDATE contracts
+                    SET dimension = (
+                        SELECT MIN(goal_dimensions.dimension)
+                        FROM goal_dimensions
+                        WHERE goal_dimensions.goal_id = contracts.goal_id
+                    )
+                    WHERE dimension IS NULL
+                    """
+                )
+            )
+            connection.execute(text("DROP TABLE goal_dimensions"))
+
+
 def _ensure_commit_schema(engine, database_url: str) -> None:
     if not database_url.startswith("sqlite"):
         return
@@ -970,9 +984,7 @@ def _ensure_commit_schema(engine, database_url: str) -> None:
                 )
             )
 
-        needs_legacy_migration = (
-            "is_happy_moment" in columns or "skill_tag" in columns
-        )
+        needs_legacy_migration = "is_happy_moment" in columns or "skill_tag" in columns
         if needs_legacy_migration:
             connection.execute(
                 text(

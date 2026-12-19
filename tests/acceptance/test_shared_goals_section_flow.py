@@ -15,7 +15,7 @@ def _write_seed_file(path):
                 "goal_id": "sg-sharedgoals-dev",
                 "title": "Shared Goals Development",
                 "description": "Shared Goals Development seed.",
-                "dimensions": ["faith", "will"],
+                "dimension": "faith",
                 "hours_per_week": 5,
                 "next_steps": [
                     "Unite Daily Compass with Shared Goals MVP development loop",
@@ -26,14 +26,14 @@ def _write_seed_file(path):
                 "goal_id": "sg-homelab",
                 "title": "Homelab",
                 "description": "Homelab seed.",
-                "dimensions": ["mind"],
+                "dimension": "mind",
                 "hours_per_week": 5,
                 "next_steps": [
                     "Configure stable homelab infrastructure",
                     "Install or evaluate Keenetic MCP",
                 ],
             },
-        ]
+        ],
     }
     path.write_text(json.dumps(payload), encoding="utf-8")
 
@@ -58,24 +58,26 @@ def test_seed_mvp_and_generate_shared_goals_section(client, tmp_path, monkeypatc
     assert section_response.status_code == 200
     payload = section_response.json()
     assert payload["generated_at"]
-    assert payload["dimension_order"] == ["feeling", "faith", "will", "mind"]
+    assert payload["dimension_order"] == ["will", "feeling", "faith", "mind"]
     diagnostics = payload["hunger_diagnostics"]
     assert [item["dimension"] for item in diagnostics] == [
+        "will",
         "feeling",
         "faith",
-        "will",
         "mind",
     ]
+    # The seed made one Commit per Contract: faith and mind are fed, and each
+    # Contract feeds only its own sphere.
     assert diagnostics[0]["last_fed_at"] is None
-    assert diagnostics[1]["last_fed_at"]
+    assert diagnostics[1]["last_fed_at"] is None
     assert diagnostics[2]["last_fed_at"]
     assert diagnostics[3]["last_fed_at"]
     assert isinstance(payload["dimensions"], list)
     assert payload["dimensions"]
     assert [item["dimension"] for item in payload["dimensions"]] == [
+        "will",
         "feeling",
         "faith",
-        "will",
         "mind",
     ]
 
@@ -137,6 +139,5 @@ def test_seed_mvp_is_idempotent(client, tmp_path, monkeypatch):
     assert second.status_code == 200
     second_payload = second.json()
     assert second_payload["goals_created"] == 0
-    assert second_payload["dimensions_created"] == 0
     assert second_payload["contracts_created"] == 0
     assert second_payload["commits_created"] == 0

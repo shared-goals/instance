@@ -18,7 +18,12 @@ def test_bootstrapped_bongiozzo_agent_key_can_access_agent_api(client):
     contract_response = client.post(
         "/api/v1/goals/sg-auth-bootstrap/contracts",
         headers=TEST_AGENT_HEADERS,
-        json={"cadence": "weekly", "time_minutes": 30, "user_approved": True},
+        json={
+            "cadence": "weekly",
+            "time_minutes": 30,
+            "dimension": "faith",
+            "user_approved": True,
+        },
     )
 
     assert contract_response.status_code == 201

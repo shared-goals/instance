@@ -50,17 +50,6 @@ class Goal(Base):
     )
 
 
-class GoalDimension(Base):
-    __tablename__ = "goal_dimensions"
-
-    goal_id: Mapped[str] = mapped_column(
-        String,
-        ForeignKey("goals.id", ondelete="CASCADE"),
-        primary_key=True,
-    )
-    dimension: Mapped[str] = mapped_column(String, primary_key=True)
-
-
 class Contract(Base):
     __tablename__ = "contracts"
 
@@ -75,6 +64,10 @@ class Contract(Base):
         ForeignKey("users.id", ondelete="CASCADE"),
         nullable=False,
     )
+    # What the member's work on the goal is mostly about: faith, will, feeling
+    # or mind. Nullable only so SQLite can add the column to old databases; the
+    # API requires it for every new Contract.
+    dimension: Mapped[str | None] = mapped_column(String, nullable=True)
     cadence: Mapped[str] = mapped_column(String, nullable=False)
     time_minutes: Mapped[int | None] = mapped_column(Integer, nullable=True)
     is_active: Mapped[bool] = mapped_column(Boolean, nullable=False, default=True)

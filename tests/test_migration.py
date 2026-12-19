@@ -76,9 +76,7 @@ def _create_old_schema_database(path) -> str:
 
 def _user_columns(database_url: str) -> set[str]:
     with _engine(database_url) as engine, engine.connect() as connection:
-        return {
-            row[1] for row in connection.execute(text("PRAGMA table_info(users)"))
-        }
+        return {row[1] for row in connection.execute(text("PRAGMA table_info(users)"))}
 
 
 def test_create_app_adds_public_repo_column_to_old_users_table(tmp_path):
@@ -154,3 +152,129 @@ def test_legacy_row_keeps_its_timestamp_through_migration(tmp_path):
                 {"id": OLD_USER_ROW_ID},
             ).scalar_one()
     assert str(created_at).startswith("2025-01-02T03:04:05")
+
+
+def _create_old_sphere_schema_database(path) -> str:
+    """Build goals, goal_dimensions and contracts as they were before the sphere
+    moved to the Contract: no `contracts.dimension`, spheres on the goal."""
+    database_url = f"sqlite:///{path}"
+    with _engine(database_url) as engine, engine.begin() as connection:
+        for statement in (
+            """
+            CREATE TABLE goals (
+                id VARCHAR NOT NULL PRIMARY KEY,
+                title VARCHAR NOT NULL,
+                description VARCHAR NOT NULL,
+                visibility VARCHAR NOT NULL,
+                instance_id VARCHAR NOT NULL,
+                moderation_status VARCHAR NOT NULL,
+                created_at DATETIME NOT NULL
+            )
+            """,
+            """
+            CREATE TABLE goal_dimensions (
+                goal_id VARCHAR NOT NULL,
+                dimension VARCHAR NOT NULL,
+                PRIMARY KEY (goal_id, dimension)
+            )
+            """,
+            """
+            CREATE TABLE contracts (
+                id VARCHAR NOT NULL PRIMARY KEY,
+                goal_id VARCHAR NOT NULL,
+                user_id VARCHAR NOT NULL,
+                cadence VARCHAR NOT NULL,
+                time_minutes INTEGER,
+                is_active BOOLEAN NOT NULL,
+                created_at DATETIME NOT NULL
+            )
+            """,
+        ):
+            connection.execute(text(statement))
+        created_at = datetime(2025, 2, 3, 4, 5, 6, tzinfo=UTC).isoformat()
+        for goal_id in ("g-two-spheres", "g-one-sphere"):
+            connection.execute(
+                text(
+                    "INSERT INTO goals VALUES (:id, :title, 'd', 'personal',"
+                    " 'default', 'approved', :created_at)"
+                ),
+                {"id": goal_id, "title": goal_id, "created_at": created_at},
+            )
+        for goal_id, dimension in (
+            ("g-two-spheres", "will"),
+            ("g-two-spheres", "faith"),
+            ("g-one-sphere", "mind"),
+        ):
+            connection.execute(
+                text("INSERT INTO goal_dimensions VALUES (:goal_id, :dimension)"),
+                {"goal_id": goal_id, "dimension": dimension},
+            )
+        for contract_id, goal_id in (
+            ("c-two", "g-two-spheres"),
+            ("c-one", "g-one-sphere"),
+        ):
+            connection.execute(
+                text(
+                    "INSERT INTO contracts VALUES (:id, :goal_id, 'u', 'weekly',"
+                    " 30, 1, :created_at)"
+                ),
+                {"id": contract_id, "goal_id": goal_id, "created_at": created_at},
+            )
+    return database_url
+
+
+def _contract_dimensions(database_url: str) -> dict[str, str | None]:
+    with _engine(database_url) as engine, engine.connect() as connection:
+        return dict(
+            connection.execute(text("SELECT id, dimension FROM contracts")).all()
+        )
+
+
+def _table_names(database_url: str) -> set[str]:
+    with _engine(database_url) as engine, engine.connect() as connection:
+        return {
+            row[0]
+            for row in connection.execute(
+                text("SELECT name FROM sqlite_master WHERE type = 'table'")
+            )
+        }
+
+
+def test_create_app_moves_goal_spheres_onto_contracts(tmp_path):
+    database_url = _create_old_sphere_schema_database(tmp_path / "old-spheres.db")
+    with _engine(database_url) as engine, engine.connect() as connection:
+        old_columns = {
+            row[1] for row in connection.execute(text("PRAGMA table_info(contracts)"))
+        }
+    # Precondition: the old schema keeps spheres on the goal only.
+    assert "dimension" not in old_columns
+    assert "goal_dimensions" in _table_names(database_url)
+
+    with _open_client(database_url):
+        pass
+
+    # Each Contract took one sphere of its goal (the alphabetically first), and
+    # the goal's sphere table is gone.
+    assert _contract_dimensions(database_url) == {
+        "c-two": "faith",
+        "c-one": "mind",
+    }
+    assert "goal_dimensions" not in _table_names(database_url)
+
+
+def test_sphere_migration_is_idempotent(tmp_path):
+    database_url = _create_old_sphere_schema_database(tmp_path / "old-spheres-2.db")
+    first = _open_client(database_url)
+    second = _open_client(database_url)
+    with first, second:
+        pass
+
+    assert _contract_dimensions(database_url) == {"c-two": "faith", "c-one": "mind"}
+
+
+def test_fresh_database_has_no_goal_dimensions_table(tmp_path):
+    database_url = f"sqlite:///{tmp_path / 'fresh-spheres.db'}"
+    with _open_client(database_url):
+        pass
+
+    assert "goal_dimensions" not in _table_names(database_url)

@@ -18,7 +18,12 @@ def test_agent_can_join_goal_with_contract_and_reduce_time(client):
     contract_response = client.post(
         f"/api/v1/goals/{goal_id}/contracts",
         headers=TEST_AGENT_HEADERS,
-        json={"cadence": "weekly", "time_minutes": 60, "user_approved": True},
+        json={
+            "cadence": "weekly",
+            "time_minutes": 60,
+            "dimension": "mind",
+            "user_approved": True,
+        },
     )
 
     assert contract_response.status_code == 201
@@ -64,7 +69,12 @@ def test_agent_can_log_compass_commit_against_contract(client):
     contract_response = client.post(
         "/api/v1/goals/sg-oss-coding/contracts",
         headers=TEST_AGENT_HEADERS,
-        json={"cadence": "weekly", "time_minutes": 45, "user_approved": True},
+        json={
+            "cadence": "weekly",
+            "time_minutes": 45,
+            "dimension": "will",
+            "user_approved": True,
+        },
     )
     assert contract_response.status_code == 201
     contract_id = contract_response.json()["contract_id"]
@@ -123,7 +133,12 @@ def _goal_and_contract(
         f"/api/v1/goals/{goal_id}/contracts",
         headers=TEST_AGENT_HEADERS,
         json=contract_payload
-        or {"cadence": "weekly", "time_minutes": 45, "user_approved": True},
+        or {
+            "cadence": "weekly",
+            "time_minutes": 45,
+            "dimension": "will",
+            "user_approved": True,
+        },
     )
     assert contract_response.status_code == 201
     return str(contract_response.json()["contract_id"])
