@@ -21,6 +21,9 @@ from shared_goals_instance.models import (
     Commit,
     Contract,
     Goal,
+    Instruction,
+    Partner,
+    Subscription,
     User,
 )
 
@@ -80,6 +83,33 @@ class ProfileUpdate(BaseModel):
         if not _PUBLIC_REPO_PATTERN.match(value):
             raise ValueError("public_repo must be an http(s) URL")
         return value
+
+
+# Lowercase slug, as connectors are named: agent-forge, robbo.
+_PARTNER_ID_PATTERN = r"^[a-z0-9][a-z0-9_-]{0,63}$"
+
+
+class PartnerCreate(BaseModel):
+    partner_id: str = Field(pattern=_PARTNER_ID_PATTERN)
+    user_approved: bool
+
+
+class SubscriptionCreate(BaseModel):
+    partner_id: str = Field(min_length=1)
+    user_approved: bool
+
+
+class InstructionCreate(BaseModel):
+    title: str = Field(min_length=1)
+    body: str = Field(min_length=1)
+    user_approved: bool
+
+
+class InstructionUpdate(BaseModel):
+    title: str | None = Field(default=None, min_length=1)
+    body: str | None = Field(default=None, min_length=1)
+    status: Literal["published"] | None = None
+    user_approved: bool
 
 
 class SeedGoalItem(BaseModel):
@@ -270,7 +300,15 @@ def create_app(database_url: str = "sqlite:///shared_goals.db") -> FastAPI:
                 },
                 "next_step_text": next_step_text,
                 "happy_moment": latest_commit.happy_moment,
+                "instructions": _instruction_responses(
+                    session, _published_instructions(session, contract.id)
+                ),
             }
+            # The partner owner's own drafts for other members' Contracts on the
+            # same goal wait here for the owner's approval.
+            drafts = _drafts_for_owner(session, user_id, goal.id, contract.id)
+            if drafts:
+                item["drafts"] = _instruction_responses(session, drafts)
             groups[assigned_dimension].append(item)
 
         dimensions = [
@@ -425,17 +463,168 @@ def create_app(database_url: str = "sqlite:///shared_goals.db") -> FastAPI:
         if goal is None:
             raise HTTPException(status_code=404, detail={"code": "goal_not_found"})
 
-        partner_id = _partner_id(goal)
-        latest_next_step = _latest_next_step(session, contract.id)
-        recommendations = [latest_next_step] if latest_next_step else []
+        subscription = session.get(Subscription, contract.id)
+        instructions = _published_instructions(session, contract.id)
+        # A recommendation is an Instruction the member has not answered yet.
+        proposed = [
+            instruction
+            for instruction in instructions
+            if _member_status(session, instruction) == "proposed"
+        ]
+        recommendations = [instruction.body for instruction in proposed]
         return {
             "contract_id": contract.id,
             "goal_id": goal.id,
-            "partner_id": partner_id,
-            "advice_text": _advice_text(goal, partner_id),
+            "partner_id": subscription.partner_id if subscription else None,
+            "advice_text": (
+                recommendations[0]
+                if recommendations
+                else f"We recommend choosing one small next step for {goal.title}."
+            ),
             "recommended_next_steps": recommendations,
-            "source": "partner_stub" if partner_id else "platform",
-            "subscription_required": False,
+            "source": "partner" if recommendations else "platform",
+            "instructions": _instruction_responses(session, instructions),
+        }
+
+    @app.post("/api/v1/partners", status_code=201)
+    def create_partner(
+        payload: PartnerCreate,
+        user_id: str = Depends(user_id_from_agent_key),
+        session: Session = Depends(get_session),
+    ) -> dict[str, object]:
+        _require_user_approval(payload.user_approved)
+        if session.get(Partner, payload.partner_id) is not None:
+            raise HTTPException(status_code=409, detail={"code": "partner_exists"})
+        partner = Partner(
+            id=payload.partner_id,
+            owner_user_id=user_id,
+            created_at=datetime.now(UTC),
+        )
+        session.add(partner)
+        session.commit()
+        return _partner_response(partner)
+
+    @app.post("/api/v1/contracts/{contract_id}/subscription", status_code=201)
+    def create_subscription(
+        contract_id: str,
+        payload: SubscriptionCreate,
+        user_id: str = Depends(user_id_from_agent_key),
+        session: Session = Depends(get_session),
+    ) -> dict[str, object]:
+        _require_user_approval(payload.user_approved)
+        contract = _contract_for_user(session, contract_id, user_id)
+        if session.get(Partner, payload.partner_id) is None:
+            raise HTTPException(status_code=404, detail={"code": "partner_not_found"})
+        if session.get(Subscription, contract.id) is not None:
+            raise HTTPException(status_code=409, detail={"code": "subscription_exists"})
+        subscription = Subscription(
+            contract_id=contract.id,
+            partner_id=payload.partner_id,
+            created_at=datetime.now(UTC),
+        )
+        session.add(subscription)
+        session.commit()
+        return _subscription_response(subscription)
+
+    @app.get("/api/v1/partners/{partner_id}/subscriptions")
+    def list_partner_subscriptions(
+        partner_id: str,
+        commits_since: str | None = Query(default=None),
+        user_id: str = Depends(user_id_from_agent_key),
+        session: Session = Depends(get_session),
+    ) -> dict[str, object]:
+        partner = _partner_for_owner(session, partner_id, user_id)
+        since = _commits_since(commits_since)
+        statement = (
+            select(Subscription, Contract, User)
+            .join(Contract, Contract.id == Subscription.contract_id)
+            .join(User, User.id == Contract.user_id)
+            .where(Subscription.partner_id == partner.id)
+            .order_by(Subscription.created_at)
+        )
+        result = []
+        for _subscription, contract, member in session.execute(statement).all():
+            commits = select(Commit).where(Commit.contract_id == contract.id)
+            if since is not None:
+                commits = commits.where(Commit.created_at > since)
+            found = session.scalars(commits.order_by(Commit.created_at)).all()
+            goal = session.get(Goal, contract.goal_id)
+            result.append(
+                {
+                    "contract_id": contract.id,
+                    "member": {
+                        "username": member.username,
+                        "display_name": member.display_name,
+                        "public_repo": member.public_repo,
+                    },
+                    "goal": _goal_response(goal) if goal is not None else None,
+                    "commits": [_commit_response(commit) for commit in found],
+                }
+            )
+        return {"count": len(result), "result": result}
+
+    @app.post("/api/v1/contracts/{contract_id}/instructions", status_code=201)
+    def create_instruction(
+        contract_id: str,
+        payload: InstructionCreate,
+        user_id: str = Depends(user_id_from_agent_key),
+        session: Session = Depends(get_session),
+    ) -> dict[str, object]:
+        _require_user_approval(payload.user_approved)
+        partner = _subscription_partner_for_owner(session, contract_id, user_id)
+        instruction = Instruction(
+            id=str(uuid4()),
+            contract_id=contract_id,
+            partner_id=partner.id,
+            title=payload.title,
+            body=payload.body,
+            status="draft",
+            created_at=datetime.now(UTC),
+            published_at=None,
+        )
+        session.add(instruction)
+        session.commit()
+        return _instruction_response(instruction, "draft")
+
+    @app.patch("/api/v1/instructions/{instruction_id}")
+    def update_instruction(
+        instruction_id: str,
+        payload: InstructionUpdate,
+        user_id: str = Depends(user_id_from_agent_key),
+        session: Session = Depends(get_session),
+    ) -> dict[str, object]:
+        _require_user_approval(payload.user_approved)
+        instruction = session.get(Instruction, instruction_id)
+        partner = session.get(Partner, instruction.partner_id) if instruction else None
+        if partner is None or partner.owner_user_id != user_id:
+            raise HTTPException(
+                status_code=404, detail={"code": "instruction_not_found"}
+            )
+        if instruction is None or instruction.status != "draft":
+            raise HTTPException(
+                status_code=409, detail={"code": "instruction_not_draft"}
+            )
+        if payload.title is not None:
+            instruction.title = payload.title
+        if payload.body is not None:
+            instruction.body = payload.body
+        if payload.status == "published":
+            instruction.status = "published"
+            instruction.published_at = datetime.now(UTC)
+        session.commit()
+        return _instruction_responses(session, [instruction])[0]
+
+    @app.get("/api/v1/contracts/{contract_id}/instructions")
+    def list_contract_instructions(
+        contract_id: str,
+        user_id: str = Depends(user_id_from_agent_key),
+        session: Session = Depends(get_session),
+    ) -> dict[str, object]:
+        contract = _contract_for_user(session, contract_id, user_id)
+        instructions = _published_instructions(session, contract.id)
+        return {
+            "count": len(instructions),
+            "result": _instruction_responses(session, instructions),
         }
 
     @app.get("/api/v1/me")
@@ -877,20 +1066,135 @@ def _profile_response(user: User) -> dict[str, object]:
     }
 
 
-def _partner_id(goal: Goal) -> str | None:
-    text = f"{goal.id} {goal.title} {goal.description}".lower()
-    if "computer club" in text:
-        return "computer_club"
-    return None
+def _partner_response(partner: Partner) -> dict[str, object]:
+    return {
+        "partner_id": partner.id,
+        "owner_user_id": partner.owner_user_id,
+        "created_at": partner.created_at.isoformat(),
+    }
 
 
-def _advice_text(goal: Goal, partner_id: str | None) -> str:
-    if partner_id == "computer_club":
-        return (
-            "We recommend choosing one small computer-club step that can fit "
-            "this contract period."
+def _subscription_response(subscription: Subscription) -> dict[str, object]:
+    return {
+        "contract_id": subscription.contract_id,
+        "partner_id": subscription.partner_id,
+        "created_at": subscription.created_at.isoformat(),
+    }
+
+
+def _partner_for_owner(session: Session, partner_id: str, user_id: str) -> Partner:
+    """The partner when the caller owns it; anyone else sees it as missing."""
+    partner = session.get(Partner, partner_id)
+    if partner is None or partner.owner_user_id != user_id:
+        raise HTTPException(status_code=404, detail={"code": "partner_not_found"})
+    return partner
+
+
+def _subscription_partner_for_owner(
+    session: Session, contract_id: str, user_id: str
+) -> Partner:
+    """The partner through which the caller may write Instructions for a Contract:
+    the Contract's subscription must point to a partner the caller owns."""
+    subscription = session.get(Subscription, contract_id)
+    if subscription is None:
+        raise HTTPException(status_code=404, detail={"code": "subscription_not_found"})
+    partner = session.get(Partner, subscription.partner_id)
+    if partner is None or partner.owner_user_id != user_id:
+        raise HTTPException(status_code=403, detail={"code": "partner_not_owned"})
+    return partner
+
+
+def _commits_since(raw: str | None) -> datetime | None:
+    """`commits_since` as an aware datetime (a bare timestamp is taken as UTC)."""
+    if raw is None or not raw.strip():
+        return None
+    try:
+        since = datetime.fromisoformat(raw.replace("Z", "+00:00"))
+    except ValueError:
+        since = None
+    if since is None:
+        raise HTTPException(status_code=422, detail={"code": "invalid_commits_since"})
+    return since if since.tzinfo else since.replace(tzinfo=UTC)
+
+
+def _published_instructions(session: Session, contract_id: str) -> list[Instruction]:
+    statement = (
+        select(Instruction)
+        .where(
+            Instruction.contract_id == contract_id,
+            Instruction.status == "published",
         )
-    return f"We recommend choosing one small next step for {goal.title}."
+        .order_by(Instruction.published_at)
+    )
+    return list(session.scalars(statement).all())
+
+
+def _drafts_for_owner(
+    session: Session, user_id: str, goal_id: str, own_contract_id: str
+) -> list[Instruction]:
+    """The caller's drafts for other members' Contracts on one goal."""
+    statement = (
+        select(Instruction)
+        .join(Contract, Contract.id == Instruction.contract_id)
+        .join(Partner, Partner.id == Instruction.partner_id)
+        .where(
+            Partner.owner_user_id == user_id,
+            Contract.goal_id == goal_id,
+            Contract.id != own_contract_id,
+            Instruction.status == "draft",
+        )
+        .order_by(Instruction.created_at)
+    )
+    return list(session.scalars(statement).all())
+
+
+def _member_status(session: Session, instruction: Instruction) -> str:
+    """What the member did with a published Instruction, read from Commits that
+    refer to it: proposed (nothing yet), accepted (a planning Commit) or
+    completed (a report Commit)."""
+    source_ref = f"instruction:{instruction.id}"
+    kinds = set(
+        session.scalars(
+            select(Commit.kind).where(
+                Commit.contract_id == instruction.contract_id,
+                Commit.source_ref == source_ref,
+            )
+        ).all()
+    )
+    if "report" in kinds:
+        return "completed"
+    if "planning" in kinds:
+        return "accepted"
+    return "proposed"
+
+
+def _instruction_response(instruction: Instruction, status: str) -> dict[str, object]:
+    return {
+        "instruction_id": instruction.id,
+        "contract_id": instruction.contract_id,
+        "partner_id": instruction.partner_id,
+        "title": instruction.title,
+        "body": instruction.body,
+        "status": status,
+        "created_at": instruction.created_at.isoformat(),
+        "published_at": (
+            instruction.published_at.isoformat() if instruction.published_at else None
+        ),
+    }
+
+
+def _instruction_responses(
+    session: Session, instructions: list[Instruction]
+) -> list[dict[str, object]]:
+    return [
+        _instruction_response(
+            instruction,
+            "draft"
+            if instruction.status == "draft"
+            else _member_status(session, instruction),
+        )
+        for instruction in instructions
+    ]
 
 
 def _commit_response(commit: Commit) -> dict[str, object]:

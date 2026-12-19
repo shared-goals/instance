@@ -76,6 +76,74 @@ class Contract(Base):
     )
 
 
+class Partner(Base):
+    """A partner connector, owned by one user; its agent acts for the owner."""
+
+    __tablename__ = "partners"
+
+    id: Mapped[str] = mapped_column(String, primary_key=True)
+    owner_user_id: Mapped[str] = mapped_column(
+        String,
+        ForeignKey("users.id", ondelete="CASCADE"),
+        nullable=False,
+    )
+    created_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), nullable=False
+    )
+
+
+class Subscription(Base):
+    """A member's Contract linked to one partner."""
+
+    __tablename__ = "subscriptions"
+
+    contract_id: Mapped[str] = mapped_column(
+        String,
+        ForeignKey("contracts.id", ondelete="CASCADE"),
+        primary_key=True,
+    )
+    partner_id: Mapped[str] = mapped_column(
+        String,
+        ForeignKey("partners.id", ondelete="CASCADE"),
+        nullable=False,
+    )
+    created_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), nullable=False
+    )
+
+
+class Instruction(Base):
+    """An Action Plan item a partner gives a member for one Contract.
+
+    `status` stores only what the partner decided: draft or published. Whether
+    the member accepted or completed it is read from the member's Commits that
+    carry `source_ref = instruction:<id>`.
+    """
+
+    __tablename__ = "instructions"
+
+    id: Mapped[str] = mapped_column(String, primary_key=True)
+    contract_id: Mapped[str] = mapped_column(
+        String,
+        ForeignKey("contracts.id", ondelete="CASCADE"),
+        nullable=False,
+    )
+    partner_id: Mapped[str] = mapped_column(
+        String,
+        ForeignKey("partners.id", ondelete="CASCADE"),
+        nullable=False,
+    )
+    title: Mapped[str] = mapped_column(String, nullable=False)
+    body: Mapped[str] = mapped_column(String, nullable=False)
+    status: Mapped[str] = mapped_column(String, nullable=False, default="draft")
+    created_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), nullable=False
+    )
+    published_at: Mapped[datetime | None] = mapped_column(
+        DateTime(timezone=True), nullable=True
+    )
+
+
 class Commit(Base):
     __tablename__ = "commits"
 

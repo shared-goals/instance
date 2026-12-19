@@ -81,6 +81,20 @@ Existing databases are upgraded on boot: `create_app` adds the nullable `users.p
 
 A Contract says what the member's work on the goal is mostly about: `dimension` is one of `faith`, `will`, `feeling` or `mind`, and is required when a Contract is created (`POST /api/v1/goals/{goal_id}/contracts`). The compass shows the goal under that one sphere, and the member's Commits feed that sphere only. Old databases are upgraded on boot: each existing Contract takes one sphere of its goal, and the `goal_dimensions` table is dropped.
 
+### Partner connectors and Instructions
+
+| Method | Path | Body / Result |
+| ------ | ---- | ------------- |
+| POST | `/api/v1/partners` | `{"partner_id": "agent-forge"}` → the partner, owned by the caller. A taken id is `409 partner_exists`. |
+| POST | `/api/v1/contracts/{contract_id}/subscription` | `{"partner_id"}` → the member's Contract linked to that partner. One subscription per Contract (`409 subscription_exists`). |
+| GET | `/api/v1/partners/{partner_id}/subscriptions` | For the partner's owner only: `{count, result: [{contract_id, member: {username, display_name, public_repo}, goal, commits}]}`. `?commits_since=<ISO time>` returns only later Commits. |
+| POST | `/api/v1/contracts/{contract_id}/instructions` | For the partner's owner: `{"title", "body"}` → a `draft` Instruction for the subscribed Contract. |
+| PATCH | `/api/v1/instructions/{instruction_id}` | For the partner's owner: edit a draft, or `{"status": "published"}` to publish it. |
+| GET | `/api/v1/contracts/{contract_id}/instructions` | For the member: published Instructions with their status. |
+| GET | `/api/v1/contracts/{contract_id}/advice` | `recommended_next_steps` are the published Instructions the member has not answered; without any, the platform's plain recommendation. |
+
+Every write carries `"user_approved": true`. An Instruction's status is `draft` (owner only), then `published`; what the member did with it is read from the member's Commits that carry `source_ref = "instruction:<id>"`: `proposed` (nothing yet), `accepted` (a planning Commit), `completed` (a report Commit). The compass feed lists published Instructions under the member's goal as `instructions`, and the partner owner's own drafts under the owner's Contract for the same goal as `drafts`.
+
 ## MVP Scope
 
 The first implementation slice supports agent-facing goal creation and simple catalog search under `/api/v1`. Additional behavior should land through HTTP-level acceptance tests first.

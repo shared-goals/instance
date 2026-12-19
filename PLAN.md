@@ -1,6 +1,6 @@
 # Implementation plan — agent-forge member flow (MVP)
 
-Status: draft for review, 2026-12-19. Product scope and acceptance live in the
+Status: phases 1–3 are implemented and committed in this repository, not deployed; phases 4–7 are open. Plan of 2026-12-19. Product scope and acceptance live in the
 PRD: [BACKLOG, task `agent-forge`](https://github.com/shared-goals/prd/blob/main/BACKLOG.md)
 and the 2026-12-18 line in `HISTORY.md`. This file holds only the technical plan.
 
