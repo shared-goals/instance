@@ -1,6 +1,6 @@
 # Implementation plan — agent-forge member flow (MVP)
 
-Status: phases 1–3 are implemented and committed in this repository, not deployed; phases 4–7 are open. Plan of 2026-12-19. Product scope and acceptance live in the
+Status: phases 1–3 are deployed on the live instance; phase 4 is done for `sg-wtd-writing` and waits for the text of `sg-adoption`; the skill part of phase 5 (MCP server, Instructions in the compass routine) is written and tested on rock, not yet installed on a member's agent; phase 6 (Shag's hourly job) and phase 7 are open. Plan of 2026-12-19. Product scope and acceptance live in the
 PRD: [BACKLOG, task `agent-forge`](https://github.com/shared-goals/prd/blob/main/BACKLOG.md)
 and the 2026-12-18 line in `HISTORY.md`. This file holds only the technical plan.
 
@@ -99,11 +99,14 @@ skill, its own agent key, and the skill's MCP server.
 
 ### MCP server script
 
-- One file in the skill, `scripts/sg_mcp.py`, using the official `mcp` package
-  and the skill's existing platform client (`shared_goals_platform.py`).
-- Tools: `get_me`, `search_goals`, `get_contracts`, `create_contract`, `create_commit`,
-  `subscribe`, `get_instructions`, `get_contract_advice`, `list_subscriptions`,
-  `create_instruction`, `publish_instruction`.
+- One file in the skill, `scripts/sg_mcp.py`, written with the Python standard
+  library only, so it runs on any machine with Python and nothing to install.
+  It talks to the instance over REST; the skill's compass client is not reused
+  because it needs packages a member's machine may not have.
+- Tools: `sg_get_me`, `sg_search_goals`, `sg_get_contracts`, `sg_get_compass`,
+  `sg_create_contract`, `sg_create_commit`, `sg_subscribe`, `sg_get_instructions`,
+  `sg_get_advice`, `sg_list_subscriptions`, `sg_create_instruction`,
+  `sg_publish_instruction`.
 - The instance URL and the agent key come from the environment
   (`SHARED_GOALS_API_BASE_URL`, `SHARED_GOALS_AGENT_KEY_ID`), declared in the MCP
   entry so Hermes passes them from the profile's `.env`. The key is never written
@@ -123,6 +126,25 @@ skill, its own agent key, and the skill's MCP server.
 
 For Vova this becomes an agent distribution (a git repository the agent installs
 with one command). The key is entered on his side and never travels with the files.
+
+### Moving the pilot agent to the member's own subscription
+
+The pilot agent is created under the Shared Goals Nous Portal subscription.
+Hermes Cloud has no command that changes the account owning an existing cloud
+agent, so the agent is rebuilt under the member's account from a backup. The
+steps follow the documented backup and transfer commands; the whole sequence has
+not been run yet.
+
+1. The member creates a cloud agent under their own Nous Portal subscription.
+2. On the pilot agent, run `hermes backup` and keep the zip. It holds the whole
+   agent home: memory, persona, skills, chats, scheduled jobs, settings and API keys.
+3. Copy the zip to the new agent and run `hermes import <zip> --keep-host` there.
+   The command prints an undo point.
+4. Sign in again on the new agent: sign-ins are never copied, because a copied
+   sign-in would break the original.
+5. Check the new agent: `hermes mcp list` shows `shared-goals`, and `sg_get_me`
+   answers with the member's name. Scheduled jobs arrive paused; resume them by hand.
+6. Stop the pilot agent under the Shared Goals subscription.
 
 ## Part C — partner side (Shag and the connector owner)
 
