@@ -148,7 +148,10 @@ not been run yet.
 
 ## Part C — partner side (Shag and the connector owner)
 
-- Shag runs an hourly job. It reads new Commits of subscribed members through
+- The drafting job is `scripts/partner_drafts.py` in the skill, shared by every
+  partner connector. A partner adds only a local file with its prompt and model
+  settings (`references/partners/<partner_id>.md`, never committed).
+- Shag's job runs hourly. It reads new Commits of subscribed members through
   `GET /partners/{id}/subscriptions`, drafts an Instruction, and saves it as a `draft`.
 - The owner sees the draft in Compass.md under their own Contract for that goal,
   edits it if needed, and approves it during the compass commit flow, which publishes it.
