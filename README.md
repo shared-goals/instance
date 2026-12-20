@@ -93,7 +93,7 @@ A Contract says what the member's work on the goal is mostly about: `dimension` 
 | GET | `/api/v1/contracts/{contract_id}/instructions` | For the member: published Instructions with their status. |
 | GET | `/api/v1/contracts/{contract_id}/advice` | `recommended_next_steps` are the published Instructions the member has not answered; without any, the platform's plain recommendation. |
 
-Every write carries `"user_approved": true`. An Instruction's status is `draft` (owner only), then `published`; what the member did with it is read from the member's Commits that carry `source_ref = "instruction:<id>"`: `proposed` (nothing yet), `accepted` (a planning Commit), `completed` (a report Commit). The compass feed lists published Instructions under the member's goal as `instructions`, and the partner owner's own drafts under the owner's Contract for the same goal as `drafts`.
+Every write carries `"user_approved": true`. An Instruction's status is `draft` (owner only), then `published`; what the member did with it is read from the member's Commits that carry `source_ref = "instruction:<id>"`: `proposed` (nothing yet), `accepted` (a planning Commit), `completed` (a report Commit). The compass feed lists published Instructions under the member's goal as `instructions`. The partner owner's drafts are requests to the owner, not steps of a goal: the feed lists them as one top-level list `drafts`, each with its goal and its member, whatever Contracts the owner has.
 
 ## MVP Scope
 

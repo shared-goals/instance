@@ -277,18 +277,13 @@ def create_app(database_url: str = "sqlite:///shared_goals.db") -> FastAPI:
             published = _instruction_responses(
                 session, _published_instructions(session, contract.id)
             )
-            # The partner owner's own drafts for other members' Contracts on the
-            # same goal wait here for the owner's approval.
-            drafts = _instruction_responses(
-                session, _drafts_for_owner(session, user_id, goal.id, contract.id)
-            )
             next_step_text = (
                 str(latest_commit.next_step or "").strip() if latest_commit else ""
             )
-            # A Contract enters the compass with a next step, an Instruction the
-            # member has not completed, or a draft waiting for the owner.
+            # A Contract enters the compass with a next step or an Instruction
+            # the member has not completed.
             open_instructions = [i for i in published if i["status"] != "completed"]
-            if not next_step_text and not open_instructions and not drafts:
+            if not next_step_text and not open_instructions:
                 continue
 
             # The sphere is the member's own choice on the Contract. A Contract
@@ -312,8 +307,6 @@ def create_app(database_url: str = "sqlite:///shared_goals.db") -> FastAPI:
                 "happy_moment": latest_commit.happy_moment if latest_commit else None,
                 "instructions": published,
             }
-            if drafts:
-                item["drafts"] = drafts
             groups[assigned_dimension].append(item)
 
         dimensions = [
@@ -335,6 +328,7 @@ def create_app(database_url: str = "sqlite:///shared_goals.db") -> FastAPI:
                 for dim in hunger_order
             ],
             "dimensions": dimensions,
+            "drafts": _owner_drafts(session, user_id),
         }
 
     @app.post("/api/v1/admin/seed-mvp")
@@ -1134,23 +1128,31 @@ def _published_instructions(session: Session, contract_id: str) -> list[Instruct
     return list(session.scalars(statement).all())
 
 
-def _drafts_for_owner(
-    session: Session, user_id: str, goal_id: str, own_contract_id: str
-) -> list[Instruction]:
-    """The caller's drafts for other members' Contracts on one goal."""
+def _owner_drafts(session: Session, user_id: str) -> list[dict[str, object]]:
+    """The caller's drafts for members' Contracts. A draft is a request to the
+    partner owner, not a step of the owner's goals: every draft is listed with
+    its goal and its member, whatever Contracts the owner has."""
     statement = (
-        select(Instruction)
+        select(Instruction, Contract, Goal, User)
         .join(Contract, Contract.id == Instruction.contract_id)
+        .join(Goal, Goal.id == Contract.goal_id)
+        .join(User, User.id == Contract.user_id)
         .join(Partner, Partner.id == Instruction.partner_id)
-        .where(
-            Partner.owner_user_id == user_id,
-            Contract.goal_id == goal_id,
-            Contract.id != own_contract_id,
-            Instruction.status == "draft",
-        )
+        .where(Partner.owner_user_id == user_id, Instruction.status == "draft")
         .order_by(Instruction.created_at)
     )
-    return list(session.scalars(statement).all())
+    return [
+        {
+            **_instruction_response(instruction, "draft"),
+            "goal_id": goal.id,
+            "goal_title": goal.title,
+            "member": {
+                "username": member.username,
+                "display_name": member.display_name,
+            },
+        }
+        for instruction, _contract, goal, member in session.execute(statement).all()
+    ]
 
 
 def _member_status(session: Session, instruction: Instruction) -> str:

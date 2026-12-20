@@ -73,7 +73,7 @@ migration, after every existing Contract has received its sphere.
 | `GET /partners/{id}/subscriptions` | partner owner's agent | member (username, display name, public repo), goal and the member's Commits; optional `commits_since` |
 | `POST /contracts/{id}/instructions` | partner owner's agent | creates a `draft` for that Contract |
 | `PATCH /instructions/{id}` | partner owner's agent | edits a draft, or publishes it with `user_approved: true` |
-| `GET /compass/shared-goals` | any agent | each goal item gains `instructions`; for a partner owner, the item also gains `drafts` |
+| `GET /compass/shared-goals` | any agent | each goal item gains `instructions`; the feed also carries a top-level list `drafts` for a partner owner |
 
 Rules:
 
@@ -81,8 +81,9 @@ Rules:
   subscribed to a partner owned by the same user.
 - Drafts are visible to the partner owner only; the member sees published Instructions only.
 - Approval uses the existing convention: the write call carries `user_approved: true`.
-- Drafts for the owner's compass are listed under the owner's own active Contract with the
-  same goal. If the owner has no Contract for that goal, the draft is not shown there.
+- Drafts are requests to the partner owner, not steps of the owner's goals: the feed lists
+  them in one top-level list `drafts`, each with its goal and its member, whether or not
+  the owner has a Contract on that goal.
 
 ## Part B — member's agent
 

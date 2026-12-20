@@ -299,8 +299,35 @@ def test_compass_shows_instructions_to_the_member_and_drafts_to_the_owner(
     assert [i["instruction_id"] for i in member_item["instructions"]] == [second_id]
     assert member_item["instructions"][0]["status"] == "proposed"
     assert "drafts" not in member_item
+    assert client.get("/api/v1/compass/shared-goals", headers=member_headers).json()[
+        "drafts"
+    ] == []
 
+    # Drafts are requests to the partner owner, not steps of the owner's goals:
+    # they travel as one list of the feed, with the goal and the member named.
     (owner_item,) = items(OWNER_HEADERS)
-    assert [i["instruction_id"] for i in owner_item["drafts"]] == [draft_id]
-    assert owner_item["drafts"][0]["body"] == INSTRUCTION_BODY["body"]
+    assert "drafts" not in owner_item
     assert owner_item["instructions"] == []
+    feed = client.get("/api/v1/compass/shared-goals", headers=OWNER_HEADERS).json()
+    (draft,) = feed["drafts"]
+    assert draft["instruction_id"] == draft_id
+    assert draft["body"] == INSTRUCTION_BODY["body"]
+    assert draft["status"] == "draft"
+    assert draft["goal_id"] == "sg-writing"
+    assert draft["member"]["username"] == "vova"
+
+
+def test_owner_gets_drafts_without_a_contract_on_the_goal(client, member_headers):
+    """A draft is a request to the partner owner: it reaches the owner even when
+    the owner has no Contract on the member's goal."""
+    contract = _setup_subscription(client, member_headers)
+    draft_id = _create_draft(client, contract["contract_id"]).json()["instruction_id"]
+
+    feed = client.get("/api/v1/compass/shared-goals", headers=OWNER_HEADERS).json()
+
+    assert [d["instruction_id"] for d in feed["drafts"]] == [draft_id]
+    assert [
+        goal["goal_id"]
+        for block in feed["dimensions"]
+        for goal in block["goals"]
+    ] == []
