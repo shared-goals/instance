@@ -122,8 +122,8 @@ def test_owner_reads_subscriptions_with_member_goal_and_commits(client, member_h
     (item,) = body["result"]
     assert item["contract_id"] == contract["contract_id"]
     assert item["member"] == {
-        "username": "vova",
-        "display_name": "Vova",
+        "username": "member",
+        "display_name": "Member",
         "public_repo": None,
     }
     assert item["goal"]["goal_id"] == "sg-writing"

@@ -1,6 +1,6 @@
 # Implementation plan — agent-forge member flow (MVP)
 
-Status: phases 1–3 are deployed on the live instance; phase 4 is done for `sg-wtd-writing` and waits for the text of `sg-adoption`; the skill part of phase 5 (MCP server, Instructions in the compass routine) is written and tested on rock, not yet installed on a member's agent; phase 6 (Shag's hourly job) and phase 7 are open. Plan of 2026-12-19. Product scope and acceptance live in the
+Status: phases 1–3 are deployed on the live instance; phase 4 is done for `sg-wtd-writing` and waits for the text of `sg-adoption`; the skill part of phase 5 (MCP server, Instructions in the compass routine) is written and tested, not yet installed on a member's agent; phase 6 (Shag's hourly job) and phase 7 are open. Plan of 2026-12-19. Product scope and acceptance live in the
 PRD: [BACKLOG, task `agent-forge`](https://github.com/shared-goals/prd/blob/main/BACKLOG.md)
 and the 2026-12-18 line in `HISTORY.md`. This file holds only the technical plan.
 
@@ -125,8 +125,8 @@ skill, its own agent key, and the skill's MCP server.
 4. Register the MCP server with `hermes mcp add` and confirm the tools connect.
 5. Check from a new chat: the agent sees the tools and can call `get_me`.
 
-For Vova this becomes an agent distribution (a git repository the agent installs
-with one command). The key is entered on his side and never travels with the files.
+For a member this becomes an agent distribution (a git repository the agent installs
+with one command). The key is entered on the member's side and never travels with the files.
 
 ### Moving the pilot agent to the member's own subscription
 
@@ -171,9 +171,9 @@ Each phase ends with acceptance tests written before the implementation, and
 | 2 | instance | Partners and subscriptions: `POST /partners`, `POST /contracts/{id}/subscription`, `GET /partners/{id}/subscriptions`. |
 | 3 | instance | Instructions: draft, publish, member read with derived status; `advice` returns stored Instructions and drops the "computer club" text match. Compass feed gains `instructions` and `drafts`. |
 | 4 | instance (live data) | `sg-wtd-writing` becomes public; `sg-adoption` «Adopt Shared Goals» is created as a public goal. |
-| 5 | skill | Skill changes and `scripts/sg_mcp.py`. Tested on rock first, with a member test account. |
+| 5 | skill | Skill changes and `scripts/sg_mcp.py`. Tested with a member test account. |
 | 6 | skill (partner side) | Drafts in the owner's Compass.md, approval in the commit flow, Shag's hourly job. |
-| 7 | cloud | Install on Vovas in Hermes Cloud and run the flow end to end with Vova's member account. |
+| 7 | cloud | Install on the member's cloud agent and run the flow end to end with the member's account. |
 
 Phases 1 to 3 depend on each other in that order. Phase 5 can start once phase 3
 is written, because the skill is written against the REST contract.

@@ -15,7 +15,7 @@ from shared_goals_instance.models import AgentKey, User
 
 MEMBER_AGENT_KEY_ID = "member-agent-key"
 MEMBER_USER_ID = "00000000-0000-4000-8000-0000000000be"
-MEMBER_USERNAME = "vova"
+MEMBER_USERNAME = "member"
 
 
 @pytest.fixture()
@@ -29,7 +29,7 @@ def member_headers(client) -> dict[str, str]:
                 User(
                     id=MEMBER_USER_ID,
                     username=MEMBER_USERNAME,
-                    display_name="Vova",
+                    display_name="Member",
                     created_at=now,
                 )
             )

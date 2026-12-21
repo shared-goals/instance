@@ -314,7 +314,7 @@ def test_compass_shows_instructions_to_the_member_and_drafts_to_the_owner(
     assert draft["body"] == INSTRUCTION_BODY["body"]
     assert draft["status"] == "draft"
     assert draft["goal_id"] == "sg-writing"
-    assert draft["member"]["username"] == "vova"
+    assert draft["member"]["username"] == "member"
 
 
 def test_owner_gets_drafts_without_a_contract_on_the_goal(client, member_headers):
