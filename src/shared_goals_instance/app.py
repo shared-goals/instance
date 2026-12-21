@@ -280,10 +280,13 @@ def create_app(database_url: str = "sqlite:///shared_goals.db") -> FastAPI:
             next_step_text = (
                 str(latest_commit.next_step or "").strip() if latest_commit else ""
             )
-            # A Contract enters the compass with a next step or an Instruction
-            # the member has not completed.
+            # A Contract enters the compass with no Commit yet, a next step, or
+            # an Instruction the member has not completed. A goal just joined
+            # has no Commit: it must be in the compass, or the member cannot
+            # write its first step under it.
             open_instructions = [i for i in published if i["status"] != "completed"]
-            if not next_step_text and not open_instructions:
+            has_nothing_open = not next_step_text and not open_instructions
+            if latest_commit is not None and has_nothing_open:
                 continue
 
             # The sphere is the member's own choice on the Contract. A Contract
