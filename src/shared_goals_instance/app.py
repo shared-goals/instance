@@ -380,6 +380,15 @@ def create_app(database_url: str = "sqlite:///shared_goals.db") -> FastAPI:
         goal = session.get(Goal, goal_id)
         if goal is None:
             raise HTTPException(status_code=404, detail={"code": "goal_not_found"})
+        joined = session.scalars(
+            select(Contract).where(
+                Contract.user_id == user_id,
+                Contract.goal_id == goal.id,
+                Contract.is_active.is_(True),
+            )
+        ).first()
+        if joined is not None:
+            raise HTTPException(status_code=409, detail={"code": "contract_exists"})
 
         contract = Contract(
             id=str(uuid4()),

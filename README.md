@@ -79,7 +79,7 @@ Every `/api/v1` endpoint requires the `X-Agent-Key-Id` header naming an active a
 
 Existing databases are upgraded on boot: `create_app` adds the nullable `users.public_repo` column when it is missing (SQLite only, next to the existing commit-schema ensure step), leaving rows untouched.
 
-A Contract says what the member's work on the goal is mostly about: `dimension` is one of `faith`, `will`, `feeling` or `mind`, and is required when a Contract is created (`POST /api/v1/goals/{goal_id}/contracts`). The compass shows the goal under that one sphere, and the member's Commits feed that sphere only. Old databases are upgraded on boot: each existing Contract takes one sphere of its goal, and the `goal_dimensions` table is dropped.
+A Contract says what the member's work on the goal is mostly about: `dimension` is one of `faith`, `will`, `feeling` or `mind`, and is required when a Contract is created (`POST /api/v1/goals/{goal_id}/contracts`). A member has one active Contract per goal: a second one is `409 contract_exists`. The compass shows the goal under that one sphere, and the member's Commits feed that sphere only. Old databases are upgraded on boot: each existing Contract takes one sphere of its goal, and the `goal_dimensions` table is dropped.
 
 ### Partner connectors and Instructions
 

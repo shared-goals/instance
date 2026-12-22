@@ -272,3 +272,18 @@ def test_the_owner_is_not_offered_the_owners_own_partner(client):
 
     assert own.status_code == 200
     assert own.json() == {"partners": []}
+
+
+def test_a_member_cannot_join_a_goal_twice(client, member_headers):
+    """One active Contract per member and goal: a second join would list the
+    goal twice in the member's Compass.md."""
+    _member_contract(client, member_headers)
+
+    again = client.post(
+        "/api/v1/goals/sg-writing/contracts",
+        headers=member_headers,
+        json={"dimension": "will", "cadence": "daily", "user_approved": True},
+    )
+
+    assert again.status_code == 409
+    assert again.json()["detail"]["code"] == "contract_exists"

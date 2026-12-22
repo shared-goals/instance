@@ -1,6 +1,6 @@
 # Implementation plan — agent-forge member flow (MVP)
 
-Status: phases 1–3 are deployed on the live instance; phase 4 is done for `sg-wtd-writing` and waits for the text of `sg-adoption`; the skill part of phase 5 (MCP server, Instructions in the compass routine) is written and tested, not yet installed on a member's agent; phase 6 (Shag's hourly job) and phase 7 are open. Plan of 2026-12-19. Product scope and acceptance live in the
+Status: phases 1–3 are deployed on the live instance; phase 4 is done for `sg-wtd-writing` (renamed `sg-whattodo-text`, «Writing a Personal Manifest», on 2026-12-22) and waits for the text of `sg-adoption`; the skill part of phase 5 (MCP server, Instructions in the compass routine) is written and tested, not yet installed on a member's agent; phase 6 (Shag's hourly job) and phase 7 are open. Plan of 2026-12-19. Product scope and acceptance live in the
 PRD: [BACKLOG, task `agent-forge`](https://github.com/shared-goals/prd/blob/main/BACKLOG.md)
 and the 2026-12-18 line in `HISTORY.md`. This file holds only the technical plan.
 
