@@ -1,6 +1,6 @@
 .DEFAULT_GOAL := help
 
-.PHONY: help acceptance test lint format check run install-service start stop restart
+.PHONY: help test lint format check run adduser install-service start stop restart
 
 PYTEST ?= uv run --project . --group dev python -m pytest
 RUFF ?= uv run --project . --group dev python -m ruff
@@ -25,6 +25,14 @@ endif
 
 SEED_FILE ?= seed.json
 
+# The address of the instance as a member's agent reaches it. It is kept in
+# the gitignored .env of this folder, as `SG_URL=https://…`: the address is
+# local to each instance.
+-include .env
+SG_URL ?=
+NAME ?= $(word 2,$(MAKECMDGOALS))
+PY ?= uv run --project . python
+
 define require_prod_service_mode
 	@if [ "$(SG)" != "prod" ]; then \
 		echo "This target is prod-only. Use SG=prod."; \
@@ -48,7 +56,6 @@ endef
 
 help:
 	@printf "Shared Goals instance targets:\n"
-	@printf "  make acceptance        Run HTTP acceptance tests\n"
 	@printf "  make test              Run all tests, or TEST=path for one slice\n"
 	@printf "  make lint              Run Ruff lint checks\n"
 	@printf "  make format            Format Python code with Ruff\n"
@@ -58,10 +65,7 @@ help:
 	@printf "  make start             Start system service with passwordless sudo (prod only)\n"
 	@printf "  make stop              Stop system service with passwordless sudo (prod only)\n"
 	@printf "  make restart           Restart system service with passwordless sudo (prod only)\n"
-
-acceptance:
-	@printf "Running HTTP acceptance tests...\n"
-	$(PYTEST) -q tests/acceptance
+	@printf "  make adduser <name>   Add a member, print the lines for the member's agent (SG_URL in .env)\n"
 
 test:
 	@printf "Running tests: $(TEST)\n"
@@ -75,6 +79,20 @@ format:
 	@printf "Formatting Python code with Ruff...\n"
 	$(RUFF) check --fix .
 	$(RUFF) format .
+
+# `make adduser vova` names the member as a second word. Make reads every
+# word as a target, so the name gets an empty rule.
+ifeq ($(firstword $(MAKECMDGOALS)),adduser)
+ifneq ($(strip $(NAME)),)
+$(eval $(NAME): ; @:)
+endif
+endif
+adduser:
+	@if [ -z "$(NAME)" ] || [ -z "$(SG_URL)" ]; then \
+		echo "Name a member: make adduser <name>. The address of the instance is SG_URL in .env."; \
+		exit 2; \
+	fi
+	$(PY) -m shared_goals_instance.adduser "$(NAME)" --url "$(SG_URL)"
 
 check: lint
 	@printf "Running commit-gate checks...\n"

@@ -22,7 +22,7 @@ This repository owns the backend API and persistence; start implementation from 
 Use the Makefile targets for the local development flow:
 
 ```bash
-make acceptance
+make test TEST=tests/acceptance   # HTTP acceptance tests
 make lint
 make test
 make check
@@ -35,6 +35,17 @@ make run                # SG=prod by default, runs the instance on the prod port
 SG=prod make run        # explicit prod run on the current machine
 SG=dev make run         # dev run on 0.0.0.0:8016
 ```
+
+A member of the instance is a user with one agent key. The owner adds one
+and passes the printed lines to the person, who passes them to an agent. A
+member who exists gets a new key, and the old key stops working:
+
+```bash
+make adduser <username>
+```
+
+The address of the instance is `SG_URL=https://…` in the gitignored `.env` of
+this folder, the address as a member's agent reaches it.
 
 Service lifecycle targets are prod-only:
 

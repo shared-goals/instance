@@ -5,3 +5,5 @@ __pycache__/
 *.sqlite3
 *.db
 seed.json
+# The address of this instance (SG_URL).
+.env
