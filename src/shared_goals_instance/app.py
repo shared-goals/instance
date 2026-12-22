@@ -23,6 +23,7 @@ from shared_goals_instance.models import (
     Goal,
     Instruction,
     Partner,
+    PartnerGoal,
     Subscription,
     User,
 )
@@ -91,6 +92,9 @@ _PARTNER_ID_PATTERN = r"^[a-z0-9][a-z0-9_-]{0,63}$"
 
 class PartnerCreate(BaseModel):
     partner_id: str = Field(pattern=_PARTNER_ID_PATTERN)
+    name: str = Field(min_length=1)
+    description: str = Field(min_length=1)
+    goal_ids: list[str] = Field(min_length=1)
     user_approved: bool
 
 
@@ -143,6 +147,7 @@ def create_app(database_url: str = "sqlite:///shared_goals.db") -> FastAPI:
     _ensure_commit_schema(engine, database_url)
     _ensure_user_public_repo(engine, database_url)
     _ensure_contract_dimension(engine, database_url)
+    _ensure_partner_profile(engine, database_url)
     _bootstrap_default_user(session_factory)
 
     @asynccontextmanager
@@ -497,14 +502,47 @@ def create_app(database_url: str = "sqlite:///shared_goals.db") -> FastAPI:
         _require_user_approval(payload.user_approved)
         if session.get(Partner, payload.partner_id) is not None:
             raise HTTPException(status_code=409, detail={"code": "partner_exists"})
+        if any(session.get(Goal, goal_id) is None for goal_id in payload.goal_ids):
+            raise HTTPException(status_code=404, detail={"code": "goal_not_found"})
         partner = Partner(
             id=payload.partner_id,
             owner_user_id=user_id,
+            name=payload.name,
+            description=payload.description,
             created_at=datetime.now(UTC),
         )
+        for goal_id in payload.goal_ids:
+            session.add(PartnerGoal(partner_id=partner.id, goal_id=goal_id))
         session.add(partner)
         session.commit()
         return _partner_response(partner)
+
+    @app.get("/api/v1/goals/{goal_id}/partners")
+    def list_goal_partners(
+        goal_id: str,
+        _user_id: str = Depends(user_id_from_agent_key),
+        session: Session = Depends(get_session),
+    ) -> dict[str, list[dict[str, object]]]:
+        """The partners of one goal with name and description: what a member
+        reads before a subscription."""
+        if session.get(Goal, goal_id) is None:
+            raise HTTPException(status_code=404, detail={"code": "goal_not_found"})
+        statement = (
+            select(Partner)
+            .join(PartnerGoal, PartnerGoal.partner_id == Partner.id)
+            .where(PartnerGoal.goal_id == goal_id)
+            .order_by(Partner.created_at)
+        )
+        return {
+            "partners": [
+                {
+                    "partner_id": partner.id,
+                    "name": partner.name or partner.id,
+                    "description": partner.description or "",
+                }
+                for partner in session.scalars(statement)
+            ]
+        }
 
     @app.post("/api/v1/contracts/{contract_id}/subscription", status_code=201)
     def create_subscription(
@@ -1069,9 +1107,13 @@ def _profile_response(user: User) -> dict[str, object]:
 
 
 def _partner_response(partner: Partner) -> dict[str, object]:
+    partner_goals = [row.goal_id for row in partner.goals]
     return {
         "partner_id": partner.id,
         "owner_user_id": partner.owner_user_id,
+        "name": partner.name,
+        "description": partner.description,
+        "goal_ids": sorted(partner_goals),
         "created_at": partner.created_at.isoformat(),
     }
 
@@ -1233,6 +1275,24 @@ def _ensure_user_public_repo(engine, database_url: str) -> None:
             # NULL on existing rows: a user who never set a repo publishes
             # nothing, so the backfill needs no value.
             connection.execute(text("ALTER TABLE users ADD COLUMN public_repo TEXT"))
+
+
+def _ensure_partner_profile(engine, database_url: str) -> None:
+    """Name and description of a partner. NULL on existing rows until they are
+    written to the row. The goals of a partner live in `partner_goals`, a table
+    `create_all` makes: a partner with no row there is offered to nobody."""
+    if not database_url.startswith("sqlite"):
+        return
+
+    with engine.begin() as connection:
+        columns = {
+            row[1] for row in connection.execute(text("PRAGMA table_info(partners)"))
+        }
+        for column in ("name", "description"):
+            if column not in columns:
+                connection.execute(
+                    text(f"ALTER TABLE partners ADD COLUMN {column} TEXT")
+                )
 
 
 def _ensure_contract_dimension(engine, database_url: str) -> None:

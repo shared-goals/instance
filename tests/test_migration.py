@@ -278,3 +278,31 @@ def test_fresh_database_has_no_goal_dimensions_table(tmp_path):
         pass
 
     assert "goal_dimensions" not in _table_names(database_url)
+
+
+def test_create_app_adds_the_partner_profile_to_an_old_partners_table(tmp_path):
+    database_url = _create_old_schema_database(tmp_path / "legacy.db")
+    with _engine(database_url) as engine:
+        with engine.begin() as connection:
+            columns = {
+                row[1]
+                for row in connection.execute(text("PRAGMA table_info(partners)"))
+            }
+    assert not {"name", "description"} & columns
+
+    with _open_client(database_url):
+        pass
+    with _open_client(database_url):
+        pass
+
+    with _engine(database_url) as engine:
+        with engine.begin() as connection:
+            columns = {
+                row[1]
+                for row in connection.execute(text("PRAGMA table_info(partners)"))
+            }
+            tables = set(
+                connection.execute(text("select name from sqlite_master")).scalars()
+            )
+    assert {"name", "description"} <= columns
+    assert "partner_goals" in tables

@@ -85,7 +85,8 @@ A Contract says what the member's work on the goal is mostly about: `dimension` 
 
 | Method | Path | Body / Result |
 | ------ | ---- | ------------- |
-| POST | `/api/v1/partners` | `{"partner_id": "agent-forge"}` → the partner, owned by the caller. A taken id is `409 partner_exists`. |
+| POST | `/api/v1/partners` | `{"partner_id", "name", "description", "goal_ids": [...]}` → the partner, owned by the caller, serving one or more goals. A taken id is `409 partner_exists`; a missing goal is `404 goal_not_found`. |
+| GET | `/api/v1/goals/{goal_id}/partners` | `{partners: [{partner_id, name, description}]}` → the partners of the goal, for any member. |
 | POST | `/api/v1/contracts/{contract_id}/subscription` | `{"partner_id"}` → the member's Contract linked to that partner. One subscription per Contract (`409 subscription_exists`). |
 | GET | `/api/v1/partners/{partner_id}/subscriptions` | For the partner's owner only: `{count, result: [{contract_id, member: {username, display_name, public_repo}, goal, commits}]}`. `?commits_since=<ISO time>` returns only later Commits. |
 | POST | `/api/v1/contracts/{contract_id}/instructions` | For the partner's owner: `{"title", "body"}` → a `draft` Instruction for the subscribed Contract. |

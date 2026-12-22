@@ -1,7 +1,7 @@
 from datetime import datetime
 
 from sqlalchemy import Boolean, DateTime, ForeignKey, Integer, String
-from sqlalchemy.orm import DeclarativeBase, Mapped, mapped_column
+from sqlalchemy.orm import DeclarativeBase, Mapped, mapped_column, relationship
 
 
 class Base(DeclarativeBase):
@@ -87,9 +87,29 @@ class Partner(Base):
         ForeignKey("users.id", ondelete="CASCADE"),
         nullable=False,
     )
+    # What a member reads when the skill offers the partner at a join.
+    name: Mapped[str | None] = mapped_column(String)
+    description: Mapped[str | None] = mapped_column(String)
     created_at: Mapped[datetime] = mapped_column(
         DateTime(timezone=True), nullable=False
     )
+    goals: Mapped[list["PartnerGoal"]] = relationship(
+        back_populates="partner", cascade="all, delete-orphan"
+    )
+
+
+class PartnerGoal(Base):
+    """One goal a partner serves; a partner serves one or more goals."""
+
+    __tablename__ = "partner_goals"
+
+    partner_id: Mapped[str] = mapped_column(
+        String, ForeignKey("partners.id", ondelete="CASCADE"), primary_key=True
+    )
+    goal_id: Mapped[str] = mapped_column(
+        String, ForeignKey("goals.id", ondelete="CASCADE"), primary_key=True
+    )
+    partner: Mapped["Partner"] = relationship(back_populates="goals")
 
 
 class Subscription(Base):

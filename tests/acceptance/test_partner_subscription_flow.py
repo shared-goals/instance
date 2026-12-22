@@ -9,11 +9,62 @@ member's Commits.
 OWNER_HEADERS = {"X-Agent-Key-Id": "test-agent-key"}
 
 
-def _create_partner(client, partner_id: str = "agent-forge", headers=None):
+PARTNER_PROFILE = {
+    "name": "Agent Forge",
+    "description": "Turns a member's Commits into Instructions.",
+    "goal_ids": ["sg-forge"],
+}
+
+
+def _create_partner(
+    client, partner_id: str = "agent-forge", headers=None, goal_ids=("sg-forge",)
+):
+    """The owner's goals for the partner, then the partner on those goals."""
+    listed = client.get("/api/v1/goals", headers=headers or OWNER_HEADERS).json()
+    known = {goal["goal_id"] for goal in listed["goals"]}
+    for goal_id in goal_ids:
+        if goal_id not in known:
+            client.post(
+                "/api/v1/goals",
+                headers=headers or OWNER_HEADERS,
+                json={
+                    "goal_id": goal_id,
+                    "title": "Forge goal",
+                    "description": "A goal the partner serves.",
+                    "visibility": "public",
+                    "user_approved": True,
+                },
+            )
     return client.post(
         "/api/v1/partners",
         headers=headers or OWNER_HEADERS,
-        json={"partner_id": partner_id, "user_approved": True},
+        json={
+            "partner_id": partner_id,
+            **PARTNER_PROFILE,
+            "goal_ids": list(goal_ids),
+            "user_approved": True,
+        },
+    )
+    client.post(
+        "/api/v1/goals",
+        headers=headers or OWNER_HEADERS,
+        json={
+            "goal_id": goal_ids[0],
+            "title": "Forge goal",
+            "description": "A goal the partner serves.",
+            "visibility": "public",
+            "user_approved": True,
+        },
+    )
+    return client.post(
+        "/api/v1/partners",
+        headers=headers or OWNER_HEADERS,
+        json={
+            "partner_id": partner_id,
+            **PARTNER_PROFILE,
+            "goal_id": goal_id,
+            "user_approved": True,
+        },
     )
 
 
@@ -57,6 +108,7 @@ def test_owner_creates_a_partner_once(client):
     assert created.status_code == 201
     body = created.json()
     assert body["partner_id"] == "agent-forge"
+    assert (body["name"], body["goal_ids"]) == ("Agent Forge", ["sg-forge"])
     assert body["owner_user_id"] == "00000000-0000-4000-8000-000000000001"
     assert body["created_at"]
 
@@ -151,3 +203,61 @@ def test_only_the_owner_reads_a_partners_subscriptions(client, member_headers):
 
     unknown = client.get("/api/v1/partners/nobody/subscriptions", headers=OWNER_HEADERS)
     assert unknown.status_code == 404
+
+
+def test_a_partner_needs_a_name_a_description_and_an_existing_goal(client):
+    """A partner is offered to members with a name and a description, on one
+    goal: a partner without them cannot be shown, and a goal that does not
+    exist cannot be served."""
+    missing_goal = client.post(
+        "/api/v1/partners",
+        headers=OWNER_HEADERS,
+        json={
+            "partner_id": "agent-forge",
+            **PARTNER_PROFILE,
+            "goal_ids": ["sg-nowhere"],
+            "user_approved": True,
+        },
+    )
+    assert missing_goal.status_code == 404
+    assert missing_goal.json()["detail"]["code"] == "goal_not_found"
+
+
+def test_a_member_sees_the_partners_of_a_goal(client, member_headers):
+    """The partners of a goal, with name and description: what the member's
+    agent shows at a join."""
+    _create_partner(client)
+    contract = _member_contract(client, member_headers)
+
+    own_goal = client.get("/api/v1/goals/sg-forge/partners", headers=member_headers)
+    assert own_goal.status_code == 200
+    assert own_goal.json() == {
+        "partners": [
+            {
+                "partner_id": "agent-forge",
+                "name": "Agent Forge",
+                "description": "Turns a member's Commits into Instructions.",
+            }
+        ]
+    }
+
+    other_goal = client.get(
+        f"/api/v1/goals/{contract['goal_id']}/partners", headers=member_headers
+    )
+    assert other_goal.json() == {"partners": []}
+
+    missing = client.get("/api/v1/goals/sg-nowhere/partners", headers=member_headers)
+    assert missing.status_code == 404
+    assert missing.json()["detail"]["code"] == "goal_not_found"
+
+
+def test_a_partner_serves_several_goals(client, member_headers):
+    """One partner, several goals: the member is offered it at the join of
+    each goal it serves."""
+    _create_partner(client, goal_ids=("sg-forge", "sg-forge-two"))
+
+    for goal_id in ("sg-forge", "sg-forge-two"):
+        listed = client.get(f"/api/v1/goals/{goal_id}/partners", headers=member_headers)
+        assert [item["partner_id"] for item in listed.json()["partners"]] == [
+            "agent-forge"
+        ]

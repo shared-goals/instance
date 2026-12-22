@@ -43,7 +43,7 @@ state changes (`contract.created`, `subscription.created`, `instruction.publishe
 
 ```text
 Contract   + dimension        one of faith | will | feeling | mind (required for new Contracts)
-Partner    id, owner_user_id  created by the owner's agent; `agent-forge` is owned by bongiozzo
+Partner    id, owner_user_id, name, description; partner_goals(partner_id, goal_id)  created by the owner's agent; `agent-forge` is owned by bongiozzo
 Subscription   contract_id (unique), partner_id, created_at
 Instruction    id, contract_id, partner_id, title, body, status (draft | published), created_at, published_at
 ```

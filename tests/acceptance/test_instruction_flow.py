@@ -18,14 +18,6 @@ def _setup_subscription(client, member_headers) -> dict:
     """Owner's partner, the member's goal and Contract, and a subscription."""
     assert (
         client.post(
-            "/api/v1/partners",
-            headers=OWNER_HEADERS,
-            json={"partner_id": "agent-forge", "user_approved": True},
-        ).status_code
-        == 201
-    )
-    assert (
-        client.post(
             "/api/v1/goals",
             headers=member_headers,
             json={
@@ -33,6 +25,21 @@ def _setup_subscription(client, member_headers) -> dict:
                 "title": "Writing Personal WTD text",
                 "description": "Write a personal text every week.",
                 "visibility": "public",
+                "user_approved": True,
+            },
+        ).status_code
+        == 201
+    )
+    # The partner serves the member's goal: the goal exists first.
+    assert (
+        client.post(
+            "/api/v1/partners",
+            headers=OWNER_HEADERS,
+            json={
+                "partner_id": "agent-forge",
+                "name": "Agent Forge",
+                "description": "Turns a member's Commits into Instructions.",
+                "goal_ids": ["sg-writing"],
                 "user_approved": True,
             },
         ).status_code
@@ -265,9 +272,7 @@ def test_compass_shows_instructions_to_the_member_and_drafts_to_the_owner(
             "user_approved": True,
         },
     ).json()
-    for headers, contract_id in (
-        (OWNER_HEADERS, owner_contract["contract_id"]),
-    ):
+    for headers, contract_id in ((OWNER_HEADERS, owner_contract["contract_id"]),):
         assert (
             client.post(
                 f"/api/v1/contracts/{contract_id}/commits",
@@ -299,9 +304,12 @@ def test_compass_shows_instructions_to_the_member_and_drafts_to_the_owner(
     assert [i["instruction_id"] for i in member_item["instructions"]] == [second_id]
     assert member_item["instructions"][0]["status"] == "proposed"
     assert "drafts" not in member_item
-    assert client.get("/api/v1/compass/shared-goals", headers=member_headers).json()[
-        "drafts"
-    ] == []
+    assert (
+        client.get("/api/v1/compass/shared-goals", headers=member_headers).json()[
+            "drafts"
+        ]
+        == []
+    )
 
     # Drafts are requests to the partner owner, not steps of the owner's goals:
     # they travel as one list of the feed, with the goal and the member named.
@@ -327,7 +335,5 @@ def test_owner_gets_drafts_without_a_contract_on_the_goal(client, member_headers
 
     assert [d["instruction_id"] for d in feed["drafts"]] == [draft_id]
     assert [
-        goal["goal_id"]
-        for block in feed["dimensions"]
-        for goal in block["goals"]
+        goal["goal_id"] for block in feed["dimensions"] for goal in block["goals"]
     ] == []
