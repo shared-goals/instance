@@ -361,6 +361,8 @@ def create_app(database_url: str = "sqlite:///shared_goals.db") -> FastAPI:
                 "goal_id": goal.id,
                 "goal_tag": f"#{goal.id}",
                 "goal_title": goal.title,
+                # The person's Compass shows which of their goals nobody else sees.
+                "visibility": goal.visibility,
                 "contract": {
                     "cadence": contract.cadence,
                     "time_minutes": contract.time_minutes,
@@ -930,6 +932,8 @@ def _compass_contract_response(
         "goal_id": goal.id,
         "goal_tag": f"#{goal.id}",
         "goal_title": goal.title,
+        # The person's Compass shows which of their goals nobody else sees.
+        "visibility": goal.visibility,
         "cadence": contract.cadence,
         "time_minutes": contract.time_minutes,
         "dimension": contract.dimension,

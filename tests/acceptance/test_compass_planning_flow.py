@@ -39,6 +39,7 @@ def test_agent_can_list_joined_contracts_for_compass_planning(client):
             "goal_id": "sg-oss-coding",
             "goal_tag": "#sg-oss-coding",
             "goal_title": "Contribute to open source together",
+            "visibility": "public",
             "cadence": "weekly",
             "time_minutes": 45,
             "dimension": "will",
