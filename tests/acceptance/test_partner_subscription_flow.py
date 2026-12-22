@@ -261,3 +261,14 @@ def test_a_partner_serves_several_goals(client, member_headers):
         assert [item["partner_id"] for item in listed.json()["partners"]] == [
             "agent-forge"
         ]
+
+
+def test_the_owner_is_not_offered_the_owners_own_partner(client):
+    """A partner belongs to a user. A subscription to the connector of the
+    same user asks that user for advice, so it is not offered."""
+    _create_partner(client)
+
+    own = client.get("/api/v1/goals/sg-forge/partners", headers=OWNER_HEADERS)
+
+    assert own.status_code == 200
+    assert own.json() == {"partners": []}

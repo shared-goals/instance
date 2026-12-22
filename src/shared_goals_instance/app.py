@@ -524,13 +524,14 @@ def create_app(database_url: str = "sqlite:///shared_goals.db") -> FastAPI:
         session: Session = Depends(get_session),
     ) -> dict[str, list[dict[str, object]]]:
         """The partners of one goal with name and description: what a member
-        reads before a subscription."""
+        reads before a subscription. The caller's own partner is left out:
+        nobody subscribes to the connector of their own user."""
         if session.get(Goal, goal_id) is None:
             raise HTTPException(status_code=404, detail={"code": "goal_not_found"})
         statement = (
             select(Partner)
             .join(PartnerGoal, PartnerGoal.partner_id == Partner.id)
-            .where(PartnerGoal.goal_id == goal_id)
+            .where(PartnerGoal.goal_id == goal_id, Partner.owner_user_id != _user_id)
             .order_by(Partner.created_at)
         )
         return {
