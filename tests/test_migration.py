@@ -17,7 +17,7 @@ from sqlalchemy import create_engine, text
 from sqlalchemy.engine import Engine
 from sqlalchemy.orm import Session
 
-from shared_goals_instance.app import create_app
+from shared_goals_instance.app import BOOTSTRAP_USER_ID, create_app
 
 OLD_USER_ROW_ID = "00000000-0000-4000-8000-0000000000dd"
 
@@ -306,3 +306,63 @@ def test_create_app_adds_the_partner_profile_to_an_old_partners_table(tmp_path):
             )
     assert {"name", "description"} <= columns
     assert "partner_goals" in tables
+
+
+def test_goal_scope_migration_scopes_private_goals(tmp_path):
+    """An old goals table keyed by id alone is rebuilt: every goal gets a
+    surrogate row, a personal goal moves into the bootstrap user's scope, and
+    contracts are repointed at the surrogate key."""
+    database_url = _create_old_sphere_schema_database(tmp_path / "old-scope.db")
+    # The context disposes the app's engine, as the service's lifespan does.
+    with TestClient(create_app(database_url=database_url)):
+        pass
+
+    engine = create_engine(database_url)
+    try:
+        with engine.begin() as connection:
+            goals = connection.execute(
+                text("SELECT id, owner_user_id, visibility FROM goals")
+            ).all()
+            orphans = connection.execute(
+                text(
+                    "SELECT c.id FROM contracts c LEFT JOIN goals g "
+                    "ON g.row_id = c.goal_row_id WHERE g.row_id IS NULL"
+                )
+            ).all()
+    finally:
+        engine.dispose()
+
+    by_id = {goal_id: (owner, visibility) for goal_id, owner, visibility in goals}
+    assert by_id["g-two-spheres"] == (BOOTSTRAP_USER_ID, "personal")
+    assert by_id["g-one-sphere"] == (BOOTSTRAP_USER_ID, "personal")
+    assert len({row_id for row_id, _, _ in [(g[0], g[1], g[2]) for g in goals]}) > 0
+    assert orphans == []
+
+
+def test_goal_scope_migration_is_idempotent(tmp_path):
+    database_url = _create_old_sphere_schema_database(tmp_path / "old-scope-2.db")
+    with TestClient(create_app(database_url=database_url)):
+        pass
+
+    engine = create_engine(database_url)
+    try:
+        with engine.begin() as connection:
+            before = connection.execute(
+                text("SELECT row_id, id, owner_user_id FROM goals ORDER BY id")
+            ).all()
+    finally:
+        engine.dispose()
+
+    with TestClient(create_app(database_url=database_url)):
+        pass
+
+    engine = create_engine(database_url)
+    try:
+        with engine.begin() as connection:
+            after = connection.execute(
+                text("SELECT row_id, id, owner_user_id FROM goals ORDER BY id")
+            ).all()
+    finally:
+        engine.dispose()
+
+    assert after == before

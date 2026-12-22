@@ -62,7 +62,7 @@ def test_goal_catalog_requires_agent_key(client):
     assert create_response.json()["detail"]["code"] == "invalid_agent_key"
 
 
-def test_goal_catalog_returns_only_public_goals(client):
+def test_goal_catalog_shows_public_goals_and_the_member_s_own_private_ones(client):
     public = client.post(
         "/api/v1/goals",
         headers=TEST_AGENT_HEADERS,
@@ -92,14 +92,18 @@ def test_goal_catalog_returns_only_public_goals(client):
     catalog = client.get("/api/v1/goals", headers=TEST_AGENT_HEADERS)
     assert catalog.status_code == 200
     goal_ids = [goal["goal_id"] for goal in catalog.json()["goals"]]
-    assert goal_ids == ["sg-visible"]
+    # The member sees the public goal and their own private one; another
+    # member's private goal is not in the catalog at all.
+    assert goal_ids == ["sg-visible", "sg-hidden"]
 
-    # substring search must not leak personal goals either
     search = client.get(
         "/api/v1/goals", headers=TEST_AGENT_HEADERS, params={"query": "music"}
     )
     assert search.status_code == 200
-    assert [goal["goal_id"] for goal in search.json()["goals"]] == ["sg-visible"]
+    assert [goal["goal_id"] for goal in search.json()["goals"]] == [
+        "sg-visible",
+        "sg-hidden",
+    ]
 
 
 def test_bootstrapped_key_can_create_and_find_public_goal(client):

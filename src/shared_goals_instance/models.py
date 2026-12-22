@@ -1,6 +1,7 @@
 from datetime import datetime
 
-from sqlalchemy import Boolean, DateTime, ForeignKey, Integer, String
+from sqlalchemy import Boolean, DateTime, ForeignKey, Index, Integer, String
+from sqlalchemy import text as sa_text
 from sqlalchemy.orm import DeclarativeBase, Mapped, mapped_column, relationship
 
 
@@ -37,9 +38,21 @@ class AgentKey(Base):
 
 
 class Goal(Base):
+    """One goal. A public goal has no owner and is unique by id across the
+    instance; a private goal belongs to one user and is unique by id inside
+    that user's scope, so two people may each have their own `sg-health`."""
+
     __tablename__ = "goals"
 
-    id: Mapped[str] = mapped_column(String, primary_key=True)
+    # Surrogate key: `id` alone is not unique anymore (a private goal id is
+    # scoped to its owner), so references point at `row_id`.
+    row_id: Mapped[str] = mapped_column(String, primary_key=True)
+    id: Mapped[str] = mapped_column(String, nullable=False)
+    # NULL owner = public. `visibility` keeps the API wording ("public",
+    # "personal"); the owner is the scope truth.
+    owner_user_id: Mapped[str | None] = mapped_column(
+        String, ForeignKey("users.id", ondelete="CASCADE"), nullable=True
+    )
     title: Mapped[str] = mapped_column(String, nullable=False)
     description: Mapped[str] = mapped_column(String, nullable=False)
     visibility: Mapped[str] = mapped_column(String, nullable=False)
@@ -48,15 +61,30 @@ class Goal(Base):
     created_at: Mapped[datetime] = mapped_column(
         DateTime(timezone=True), nullable=False
     )
+    __table_args__ = (
+        Index(
+            "ux_goals_public_id",
+            "id",
+            unique=True,
+            sqlite_where=sa_text("owner_user_id IS NULL"),
+        ),
+        Index(
+            "ux_goals_private_scope",
+            "owner_user_id",
+            "id",
+            unique=True,
+            sqlite_where=sa_text("owner_user_id IS NOT NULL"),
+        ),
+    )
 
 
 class Contract(Base):
     __tablename__ = "contracts"
 
     id: Mapped[str] = mapped_column(String, primary_key=True)
-    goal_id: Mapped[str] = mapped_column(
+    goal_row_id: Mapped[str] = mapped_column(
         String,
-        ForeignKey("goals.id", ondelete="CASCADE"),
+        ForeignKey("goals.row_id", ondelete="CASCADE"),
         nullable=False,
     )
     user_id: Mapped[str] = mapped_column(
@@ -106,9 +134,11 @@ class PartnerGoal(Base):
     partner_id: Mapped[str] = mapped_column(
         String, ForeignKey("partners.id", ondelete="CASCADE"), primary_key=True
     )
-    goal_id: Mapped[str] = mapped_column(
-        String, ForeignKey("goals.id", ondelete="CASCADE"), primary_key=True
+    # Partners serve public goals only, so the reference is unambiguous.
+    goal_row_id: Mapped[str] = mapped_column(
+        String, ForeignKey("goals.row_id", ondelete="CASCADE"), primary_key=True
     )
+    goal: Mapped["Goal"] = relationship()
     partner: Mapped["Partner"] = relationship(back_populates="goals")
 
 

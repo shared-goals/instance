@@ -30,13 +30,21 @@ from shared_goals_instance.models import (
 )
 
 TEST_AGENT_KEY_ID = "test-agent-key"
-TEST_USER_ID = "00000000-0000-4000-8000-000000000001"
+BOOTSTRAP_USER_ID = "00000000-0000-4000-8000-000000000001"
+TEST_USER_ID = BOOTSTRAP_USER_ID
 VALID_DIMENSIONS = ("faith", "will", "feeling", "mind")
 DEFAULT_DIMENSION_ORDER = list(VALID_DIMENSIONS)
 # Scheme + authority, no whitespace: enough to keep junk out of a URL that
 # clients render as a link.
 _PUBLIC_REPO_PATTERN = re.compile(r"^https?://\S+$")
 logger = logging.getLogger("shared_goals_instance")
+
+
+class GoalUpdate(BaseModel):
+    """Fields a goal's owner may change; unset fields stay as they are."""
+
+    visibility: Literal["public", "personal"] | None = None
+    description: str | None = None
 
 
 class GoalCreate(BaseModel):
@@ -172,6 +180,7 @@ def create_app(database_url: str = "sqlite:///shared_goals.db") -> FastAPI:
     _ensure_commit_schema(engine, database_url)
     _ensure_user_public_repo(engine, database_url)
     _ensure_contract_dimension(engine, database_url)
+    _ensure_goal_scope(engine, database_url)
     _ensure_partner_profile(engine, database_url)
     _bootstrap_default_user(session_factory)
 
@@ -186,6 +195,7 @@ def create_app(database_url: str = "sqlite:///shared_goals.db") -> FastAPI:
     def landing_page() -> HTMLResponse:
         """The front door: a person or an agent lands here first."""
         return HTMLResponse(LANDING_PAGE)
+
     # Exposed so tests can open the same tmp database file to stage rows that
     # no seed endpoint can produce (extra users for the /texts directory).
     app.state.database_url = database_url
@@ -211,12 +221,14 @@ def create_app(database_url: str = "sqlite:///shared_goals.db") -> FastAPI:
     def list_goals(
         query: str | None = Query(default=None),
         # Catalog reads are agent-facing: every route behind the public
-        # ingress demands an agent key, and the catalog stays public-only
-        # (PRD: "simple catalog search over public goals").
-        _user_id: str = Depends(user_id_from_agent_key),
+        # ingress demands an agent key. A member sees the public goals and
+        # the member's own private goals, never another member's.
+        user_id: str = Depends(user_id_from_agent_key),
         session: Session = Depends(get_session),
     ) -> dict[str, list[dict[str, object]]]:
-        statement: Select[tuple[Goal]] = select(Goal).where(Goal.visibility == "public")
+        statement: Select[tuple[Goal]] = select(Goal).where(
+            or_(Goal.owner_user_id.is_(None), Goal.owner_user_id == user_id)
+        )
         if query:
             pattern = f"%{query}%"
             statement = statement.where(
@@ -228,13 +240,25 @@ def create_app(database_url: str = "sqlite:///shared_goals.db") -> FastAPI:
     @app.post("/api/v1/goals", status_code=201)
     def create_goal(
         payload: GoalCreate,
-        _user_id: str = Depends(user_id_from_agent_key),
+        user_id: str = Depends(user_id_from_agent_key),
         session: Session = Depends(get_session),
     ) -> dict[str, object]:
         _require_user_approval(payload.user_approved)
-        moderation_status = _moderation_status(payload)
+        goal_id = _goal_id(payload.goal_id)
+        owner = None if payload.visibility == "public" else user_id
+        owner_is = (
+            Goal.owner_user_id == owner if owner else Goal.owner_user_id.is_(None)
+        )
+        clash = session.scalar(select(Goal).where(Goal.id == goal_id, owner_is))
+        if clash is not None:
+            raise HTTPException(status_code=409, detail={"code": "goal_exists"})
+        moderation_status = _moderation_status(
+            payload.title, payload.description, payload.visibility
+        )
         goal = Goal(
-            id=_goal_id(payload.goal_id),
+            row_id=str(uuid4()),
+            id=goal_id,
+            owner_user_id=owner,
             title=payload.title,
             description=payload.description,
             visibility=payload.visibility,
@@ -253,7 +277,7 @@ def create_app(database_url: str = "sqlite:///shared_goals.db") -> FastAPI:
     ) -> dict[str, list[dict[str, object]]]:
         statement = (
             select(Contract, Goal)
-            .join(Goal, Contract.goal_id == Goal.id)
+            .join(Goal, Contract.goal_row_id == Goal.row_id)
             .where(Contract.user_id == user_id, Contract.is_active.is_(True))
             .order_by(Contract.created_at)
         )
@@ -272,7 +296,7 @@ def create_app(database_url: str = "sqlite:///shared_goals.db") -> FastAPI:
     ) -> dict[str, list[dict[str, object]]]:
         statement = (
             select(Contract, Goal)
-            .join(Goal, Contract.goal_id == Goal.id)
+            .join(Goal, Contract.goal_row_id == Goal.row_id)
             .where(Contract.user_id == user_id, Contract.is_active.is_(True))
             .order_by(Contract.created_at)
         )
@@ -298,7 +322,7 @@ def create_app(database_url: str = "sqlite:///shared_goals.db") -> FastAPI:
         hunger_rank = {dimension: idx for idx, dimension in enumerate(hunger_order)}
         statement = (
             select(Contract, Goal)
-            .join(Goal, Contract.goal_id == Goal.id)
+            .join(Goal, Contract.goal_row_id == Goal.row_id)
             .where(Contract.user_id == user_id, Contract.is_active.is_(True))
             .order_by(Contract.created_at)
         )
@@ -399,6 +423,47 @@ def create_app(database_url: str = "sqlite:///shared_goals.db") -> FastAPI:
         )
         return created
 
+    @app.patch("/api/v1/goals/{goal_id}")
+    def update_goal(
+        goal_id: str,
+        payload: GoalUpdate,
+        user_id: str = Depends(user_id_from_agent_key),
+        session: Session = Depends(get_session),
+    ) -> dict[str, object]:
+        """Edit the description of a goal, or make a private goal public. A
+        private goal is edited by its owner, a public one by the instance's
+        owner; the same moderation rules as at creation apply."""
+        goal = _resolve_goal(session, goal_id, user_id)
+        if goal is None:
+            raise HTTPException(status_code=404, detail={"code": "goal_not_found"})
+        may_edit = goal.owner_user_id == user_id or (
+            goal.owner_user_id is None and user_id == BOOTSTRAP_USER_ID
+        )
+        if not may_edit:
+            raise HTTPException(status_code=403, detail={"code": "not_goal_owner"})
+        new_visibility = payload.visibility or goal.visibility
+        new_description = (
+            payload.description if payload.description is not None else goal.description
+        )
+        if new_visibility == "public" and goal.owner_user_id is not None:
+            goal.moderation_status = _moderation_status(
+                goal.title, new_description, "public"
+            )
+            clash = session.scalars(
+                select(Goal).where(
+                    Goal.id == goal.id,
+                    Goal.owner_user_id.is_(None),
+                    Goal.row_id != goal.row_id,
+                )
+            ).first()
+            if clash is not None:
+                raise HTTPException(status_code=409, detail={"code": "goal_exists"})
+            goal.owner_user_id = None
+        goal.visibility = new_visibility
+        goal.description = new_description
+        session.commit()
+        return _goal_response(goal)
+
     @app.post("/api/v1/goals/{goal_id}/contracts", status_code=201)
     def create_contract(
         goal_id: str,
@@ -407,13 +472,13 @@ def create_app(database_url: str = "sqlite:///shared_goals.db") -> FastAPI:
         session: Session = Depends(get_session),
     ) -> dict[str, object]:
         _require_user_approval(payload.user_approved)
-        goal = session.get(Goal, goal_id)
+        goal = _resolve_goal(session, goal_id, user_id)
         if goal is None:
             raise HTTPException(status_code=404, detail={"code": "goal_not_found"})
         joined = session.scalars(
             select(Contract).where(
                 Contract.user_id == user_id,
-                Contract.goal_id == goal.id,
+                Contract.goal_row_id == goal.row_id,
                 Contract.is_active.is_(True),
             )
         ).first()
@@ -422,7 +487,7 @@ def create_app(database_url: str = "sqlite:///shared_goals.db") -> FastAPI:
 
         contract = Contract(
             id=str(uuid4()),
-            goal_id=goal.id,
+            goal_row_id=goal.row_id,
             user_id=user_id,
             cadence=payload.cadence,
             time_minutes=payload.time_minutes,
@@ -432,7 +497,7 @@ def create_app(database_url: str = "sqlite:///shared_goals.db") -> FastAPI:
         )
         session.add(contract)
         session.commit()
-        return _contract_response(contract)
+        return _contract_response(contract, session)
 
     @app.patch("/api/v1/contracts/{contract_id}")
     def update_contract(
@@ -452,7 +517,7 @@ def create_app(database_url: str = "sqlite:///shared_goals.db") -> FastAPI:
             contract.is_active = payload.is_active
 
         session.commit()
-        return _contract_response(contract)
+        return _contract_response(contract, session)
 
     @app.post("/api/v1/contracts/{contract_id}/commits", status_code=201)
     def create_commit(
@@ -505,7 +570,7 @@ def create_app(database_url: str = "sqlite:///shared_goals.db") -> FastAPI:
         session: Session = Depends(get_session),
     ) -> dict[str, object]:
         contract = _contract_for_user(session, contract_id, user_id)
-        goal = session.get(Goal, contract.goal_id)
+        goal = session.get(Goal, contract.goal_row_id)
         if goal is None:
             raise HTTPException(status_code=404, detail={"code": "goal_not_found"})
 
@@ -541,8 +606,12 @@ def create_app(database_url: str = "sqlite:///shared_goals.db") -> FastAPI:
         _require_user_approval(payload.user_approved)
         if session.get(Partner, payload.partner_id) is not None:
             raise HTTPException(status_code=409, detail={"code": "partner_exists"})
-        if any(session.get(Goal, goal_id) is None for goal_id in payload.goal_ids):
-            raise HTTPException(status_code=404, detail={"code": "goal_not_found"})
+        for goal_id in payload.goal_ids:
+            goal = _resolve_goal(session, goal_id, user_id)
+            if goal is None:
+                raise HTTPException(status_code=404, detail={"code": "goal_not_found"})
+            if goal.owner_user_id is not None:
+                raise HTTPException(status_code=422, detail={"code": "goal_not_public"})
         partner = Partner(
             id=payload.partner_id,
             owner_user_id=user_id,
@@ -551,7 +620,9 @@ def create_app(database_url: str = "sqlite:///shared_goals.db") -> FastAPI:
             created_at=datetime.now(UTC),
         )
         for goal_id in payload.goal_ids:
-            session.add(PartnerGoal(partner_id=partner.id, goal_id=goal_id))
+            goal = _resolve_goal(session, goal_id, user_id)
+            assert goal is not None  # checked above
+            session.add(PartnerGoal(partner_id=partner.id, goal_row_id=goal.row_id))
         session.add(partner)
         session.commit()
         return _partner_response(partner)
@@ -565,12 +636,16 @@ def create_app(database_url: str = "sqlite:///shared_goals.db") -> FastAPI:
         """The partners of one goal with name and description: what a member
         reads before a subscription. The caller's own partner is left out:
         nobody subscribes to the connector of their own user."""
-        if session.get(Goal, goal_id) is None:
+        goal = _resolve_goal(session, goal_id, _user_id)
+        if goal is None:
             raise HTTPException(status_code=404, detail={"code": "goal_not_found"})
         statement = (
             select(Partner)
             .join(PartnerGoal, PartnerGoal.partner_id == Partner.id)
-            .where(PartnerGoal.goal_id == goal_id, Partner.owner_user_id != _user_id)
+            .where(
+                PartnerGoal.goal_row_id == goal.row_id,
+                Partner.owner_user_id != _user_id,
+            )
             .order_by(Partner.created_at)
         )
         return {
@@ -628,7 +703,7 @@ def create_app(database_url: str = "sqlite:///shared_goals.db") -> FastAPI:
             if since is not None:
                 commits = commits.where(Commit.created_at > since)
             found = session.scalars(commits.order_by(Commit.created_at)).all()
-            goal = session.get(Goal, contract.goal_id)
+            goal = session.get(Goal, contract.goal_row_id)
             result.append(
                 {
                     "contract_id": contract.id,
@@ -763,11 +838,11 @@ def create_app(database_url: str = "sqlite:///shared_goals.db") -> FastAPI:
     return app
 
 
-def _moderation_status(payload: GoalCreate) -> str:
-    text = f"{payload.title} {payload.description}".lower()
+def _moderation_status(title: str, description: str, visibility: str) -> str:
+    text = f"{title} {description}".lower()
     competitive_terms = ("beat everyone", "rank people", "ranking", "competition")
     is_competitive = any(term in text for term in competitive_terms)
-    if payload.visibility == "public" and is_competitive:
+    if visibility == "public" and is_competitive:
         raise HTTPException(
             status_code=422,
             detail={
@@ -790,6 +865,20 @@ def _goal_id(goal_id: str | None) -> str:
     if not normalized:
         raise HTTPException(status_code=422, detail={"code": "invalid_goal_id"})
     return normalized
+
+
+def _resolve_goal(session: Session, goal_id: str, user_id: str) -> Goal | None:
+    """The goal an id names for this caller: the caller's own private goal
+    first, then the public catalog. Another person's private goal is not
+    found at all."""
+    return session.scalars(
+        select(Goal)
+        .where(
+            Goal.id == goal_id,
+            or_(Goal.owner_user_id == user_id, Goal.owner_user_id.is_(None)),
+        )
+        .order_by(Goal.owner_user_id.is_(None))
+    ).first()
 
 
 def _goal_response(goal: Goal) -> dict[str, object]:
@@ -817,10 +906,11 @@ def _apply_time_reduction(contract: Contract, time_minutes: int | None) -> None:
     contract.time_minutes = time_minutes
 
 
-def _contract_response(contract: Contract) -> dict[str, object]:
+def _contract_response(contract: Contract, session: Session) -> dict[str, object]:
+    goal = session.get(Goal, contract.goal_row_id)
     return {
         "contract_id": contract.id,
-        "goal_id": contract.goal_id,
+        "goal_id": goal.id if goal else contract.goal_row_id,
         "user_id": contract.user_id,
         "cadence": contract.cadence,
         "time_minutes": contract.time_minutes,
@@ -1039,10 +1129,14 @@ def _seed_mvp_entities(
 
     for item in shared_goals:
         goal_id = item.goal_id
-        goal = session.get(Goal, goal_id)
+        goal = session.scalars(
+            select(Goal).where(Goal.id == goal_id, Goal.owner_user_id == user_id)
+        ).first()
         if goal is None:
             goal = Goal(
+                row_id=str(uuid4()),
                 id=goal_id,
+                owner_user_id=user_id,
                 title=item.title,
                 description=item.description,
                 visibility="personal",
@@ -1056,7 +1150,7 @@ def _seed_mvp_entities(
         contract = session.scalar(
             select(Contract)
             .where(
-                Contract.goal_id == goal_id,
+                Contract.goal_row_id == goal.row_id,
                 Contract.user_id == user_id,
                 Contract.is_active.is_(True),
             )
@@ -1066,7 +1160,7 @@ def _seed_mvp_entities(
         if contract is None:
             contract = Contract(
                 id=str(uuid4()),
-                goal_id=goal_id,
+                goal_row_id=goal.row_id,
                 user_id=user_id,
                 cadence="weekly",
                 time_minutes=int(item.hours_per_week) * 60,
@@ -1147,7 +1241,7 @@ def _profile_response(user: User) -> dict[str, object]:
 
 
 def _partner_response(partner: Partner) -> dict[str, object]:
-    partner_goals = [row.goal_id for row in partner.goals]
+    partner_goals = [row.goal.id for row in partner.goals]
     return {
         "partner_id": partner.id,
         "owner_user_id": partner.owner_user_id,
@@ -1220,7 +1314,7 @@ def _owner_drafts(session: Session, user_id: str) -> list[dict[str, object]]:
     statement = (
         select(Instruction, Contract, Goal, User)
         .join(Contract, Contract.id == Instruction.contract_id)
-        .join(Goal, Goal.id == Contract.goal_id)
+        .join(Goal, Goal.row_id == Contract.goal_row_id)
         .join(User, User.id == Contract.user_id)
         .join(Partner, Partner.id == Instruction.partner_id)
         .where(Partner.owner_user_id == user_id, Instruction.status == "draft")
@@ -1315,6 +1409,118 @@ def _ensure_user_public_repo(engine, database_url: str) -> None:
             # NULL on existing rows: a user who never set a repo publishes
             # nothing, so the backfill needs no value.
             connection.execute(text("ALTER TABLE users ADD COLUMN public_repo TEXT"))
+
+
+def _ensure_goal_scope(engine, database_url: str) -> None:
+    """Scope goal ids once, for old databases: a private goal is unique inside
+    its owner's scope, a public goal is unique across the instance.
+
+    The old table keyed goals by id alone. The rebuild gives every goal a
+    surrogate `row_id`, moves each personal goal into its owner's scope (the
+    instance's bootstrap user), and repoints contracts and partner_goals at
+    `row_id`, renaming their `goal_id` column. A rerun finds `row_id` in
+    place and changes nothing.
+    """
+    if not database_url.startswith("sqlite"):
+        return
+
+    with engine.begin() as connection:
+        columns = {
+            row[1] for row in connection.execute(text("PRAGMA table_info(goals)"))
+        }
+        if "row_id" in columns:
+            return
+        tables = {
+            row[0]
+            for row in connection.execute(
+                text("SELECT name FROM sqlite_master WHERE type = 'table'")
+            )
+        }
+        if "goals" not in tables:
+            return  # A fresh database: create_all makes the new shape.
+
+        rows = connection.execute(
+            text(
+                "SELECT id, title, description, visibility, instance_id, "
+                "moderation_status, created_at FROM goals"
+            )
+        ).mappings()
+        row_ids: dict[str, str] = {}
+        goal_rows = []
+        for row in rows:
+            # Every personal goal of an old database belongs to the instance's
+            # bootstrap user; public goals keep no owner.
+            owner = BOOTSTRAP_USER_ID if row["visibility"] == "personal" else None
+            row_ids[row["id"]] = str(uuid4())
+            goal_rows.append(
+                {
+                    "row_id": row_ids[row["id"]],
+                    "id": row["id"],
+                    "owner_user_id": owner,
+                    "title": row["title"],
+                    "description": row["description"],
+                    "visibility": row["visibility"],
+                    "instance_id": row["instance_id"],
+                    "moderation_status": row["moderation_status"],
+                    "created_at": row["created_at"],
+                }
+            )
+        connection.execute(text("DROP TABLE goals"))
+        connection.execute(
+            text(
+                "CREATE TABLE goals ("
+                "row_id VARCHAR(32) PRIMARY KEY, id VARCHAR(32) NOT NULL, "
+                "owner_user_id VARCHAR(32) REFERENCES users (id), "
+                "title VARCHAR(32) NOT NULL, description VARCHAR(32) NOT NULL, "
+                "visibility VARCHAR(32) NOT NULL, instance_id VARCHAR(32) NOT NULL, "
+                "moderation_status VARCHAR(32) NOT NULL, created_at DATETIME NOT NULL)"
+            )
+        )
+        connection.execute(
+            text(
+                "CREATE UNIQUE INDEX ux_goals_public_id ON goals (id) "
+                "WHERE owner_user_id IS NULL"
+            )
+        )
+        connection.execute(
+            text(
+                "CREATE UNIQUE INDEX ux_goals_private_scope "
+                "ON goals (owner_user_id, id) WHERE owner_user_id IS NOT NULL"
+            )
+        )
+        connection.execute(
+            text(
+                "INSERT INTO goals (row_id, id, owner_user_id, title, description, "
+                "visibility, instance_id, moderation_status, created_at) "
+                "VALUES (:row_id, :id, :owner_user_id, :title, :description, "
+                ":visibility, :instance_id, :moderation_status, :created_at)"
+            ),
+            goal_rows,
+        )
+        for table in ("contracts", "partner_goals"):
+            if table not in tables:
+                continue
+            # create_all may already have made the new shape for a table the
+            # old database lacked; only an old-shape table needs repointing.
+            columns = {
+                row[1]
+                for row in connection.execute(text(f"PRAGMA table_info({table})"))
+            }
+            if "goal_id" not in columns:
+                continue
+            pairs = [
+                {"new": row_ids[old], "old": old}
+                for old in connection.execute(
+                    text(f"SELECT DISTINCT goal_id FROM {table}")
+                ).scalars()
+                if old in row_ids
+            ]
+            connection.execute(
+                text(f"UPDATE {table} SET goal_id = :new WHERE goal_id = :old"), pairs
+            )
+            connection.execute(
+                text(f"ALTER TABLE {table} RENAME COLUMN goal_id TO goal_row_id")
+            )
 
 
 def _ensure_partner_profile(engine, database_url: str) -> None:
