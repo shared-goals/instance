@@ -1,0 +1,33 @@
+"""The landing page at `/`: the front door for people and agents."""
+
+import re
+
+from fastapi.testclient import TestClient
+
+from shared_goals_instance.app import create_app
+
+
+def _client() -> TestClient:
+    return TestClient(create_app(database_url="sqlite:///:memory:"))
+
+
+def test_the_root_answers_a_short_page_with_links():
+    with _client() as client:
+        response = client.get("/")
+
+    assert response.status_code == 200
+    assert "Shared Goals" in response.text
+    assert "text/html" in response.headers["content-type"]
+    links = re.findall(r'href="([^"]+)"', response.text)
+    assert "https://github.com/shared-goals/skill" in links
+    assert "/docs" in links
+
+
+def test_the_root_names_the_next_step_for_a_person_and_an_agent():
+    with _client() as client:
+        page = client.get("/").text
+
+    # A person arrives with a browser, an agent arrives and reads: both must
+    # find the guide named as the first step.
+    assert "guide" in page.lower()
+    assert "agent" in page.lower()

@@ -10,6 +10,7 @@ from typing import Literal
 from uuid import uuid4
 
 from fastapi import Depends, FastAPI, Header, HTTPException, Query
+from fastapi.responses import HTMLResponse
 from pydantic import BaseModel, Field, field_validator
 from sqlalchemy import Select, create_engine, or_, select, text
 from sqlalchemy.exc import SQLAlchemyError
@@ -137,6 +138,30 @@ class SeedPayload(BaseModel):
     shared_goals: list[SeedGoalItem]
 
 
+# The root page. One screen, no member data, and links that say where the
+# next step lives: the guide for people and agents, and the API itself.
+LANDING_PAGE = """<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>Shared Goals</title>
+</head>
+<body>
+<h1>Shared Goals</h1>
+<p>People move together toward common goals, each in the company of a personal
+AI agent. This is a platform instance: it stores goals, contracts, commits and
+instructions, and your agent talks to it.</p>
+<p>
+Start with the <a href="https://github.com/shared-goals/skill">guide for people
+and agents</a>. The API is described at <a href="/docs">/docs</a>, and the
+product concept lives in the
+<a href="https://github.com/shared-goals/prd">Shared Goals PRD</a>.
+</p>
+</body>
+</html>
+"""
+
+
 def create_app(database_url: str = "sqlite:///shared_goals.db") -> FastAPI:
     connect_args = (
         {"check_same_thread": False} if database_url.startswith("sqlite") else {}
@@ -156,6 +181,11 @@ def create_app(database_url: str = "sqlite:///shared_goals.db") -> FastAPI:
         engine.dispose()
 
     app = FastAPI(title="Shared Goals Instance", lifespan=lifespan)
+
+    @app.get("/", include_in_schema=False)
+    def landing_page() -> HTMLResponse:
+        """The front door: a person or an agent lands here first."""
+        return HTMLResponse(LANDING_PAGE)
     # Exposed so tests can open the same tmp database file to stage rows that
     # no seed endpoint can produce (extra users for the /texts directory).
     app.state.database_url = database_url
