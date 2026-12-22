@@ -52,12 +52,12 @@ def _rows(database_url: str) -> list[tuple[str, str, bool]]:
 def test_adduser_creates_a_member_with_one_active_key(database_url, capsys):
     """A member is a user and one active agent key. The terminal shows the
     lines the owner passes to the person, once."""
-    code = adduser.main(["--url", URL, "andreevvs"])
+    code = adduser.main(["--url", URL, "newmember"])
 
     out = capsys.readouterr().out
     assert code == 0
     with _session(database_url) as session:
-        user = session.scalar(select(User).where(User.username == "andreevvs"))
+        user = session.scalar(select(User).where(User.username == "newmember"))
     assert user is not None
     own = [row for row in _rows(database_url) if row[0] == user.id]
     assert len(own) == 1 and own[0][2] is True
@@ -73,11 +73,11 @@ def test_adduser_creates_a_member_with_one_active_key(database_url, capsys):
 def test_a_member_who_exists_gets_a_new_key_and_loses_the_old_one(database_url, capsys):
     """`make adduser` on a member again is a reset: one new active key, the
     old one closed, the Contracts kept."""
-    assert adduser.main(["--database", database_url, "--url", URL, "andreevvs"]) == 0
+    assert adduser.main(["--database", database_url, "--url", URL, "newmember"]) == 0
     first = member_keys(database_url)[0][1]
     capsys.readouterr()
 
-    assert adduser.main(["--database", database_url, "--url", URL, "andreevvs"]) == 0
+    assert adduser.main(["--database", database_url, "--url", URL, "newmember"]) == 0
 
     keys = member_keys(database_url)
     assert [(key, active) for _, key, active in keys] == [
@@ -98,12 +98,12 @@ def test_adduser_refuses_a_wrong_name(database_url, capsys):
 def test_adduser_needs_the_address_of_the_instance(database_url):
     err = io.StringIO()
     with contextlib.redirect_stderr(err):
-        code = adduser.main(["--database", database_url, "andreevvs"])
+        code = adduser.main(["--database", database_url, "newmember"])
 
     assert code == 2
     assert "SG_URL" in err.getvalue()
     with _session(database_url) as session:
-        assert session.scalar(select(User).where(User.username == "andreevvs")) is None
+        assert session.scalar(select(User).where(User.username == "newmember")) is None
 
 
 def test_default_database_is_the_one_beside_the_package():
