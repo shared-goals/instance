@@ -6,6 +6,9 @@ from fastapi.testclient import TestClient
 GOAL = "/api/v1/goals"
 
 
+OWNER_HEADERS = {"X-Agent-Key-Id": "test-agent-key"}
+
+
 def _create(client: TestClient, headers: dict, goal_id: str, visibility: str) -> dict:
     return client.post(
         GOAL,
@@ -21,17 +24,17 @@ def _create(client: TestClient, headers: dict, goal_id: str, visibility: str) ->
 
 
 def test_a_private_goal_is_invisible_to_another_member(client, member_headers):
-    """bongiozzo's private goal is not in the member's catalog; the public one
-    is."""
+    """The instance owner's private goal is not in the member's catalog; the
+    public one is."""
     assert (
         _create(
-            client, {"X-Agent-Key-Id": "test-agent-key"}, "sg-mine", "personal"
+            client, OWNER_HEADERS, "sg-mine", "personal"
         ).status_code
         == 201
     )
     assert (
         _create(
-            client, {"X-Agent-Key-Id": "test-agent-key"}, "sg-shared", "public"
+            client, OWNER_HEADERS, "sg-shared", "public"
         ).status_code
         == 201
     )
@@ -46,13 +49,13 @@ def test_two_members_may_each_have_their_own_private_goal_id(client, member_head
     is refused."""
     assert (
         _create(
-            client, {"X-Agent-Key-Id": "test-agent-key"}, "sg-health", "personal"
+            client, OWNER_HEADERS, "sg-health", "personal"
         ).status_code
         == 201
     )
     assert _create(client, member_headers, "sg-health", "personal").status_code == 201
     again = _create(
-        client, {"X-Agent-Key-Id": "test-agent-key"}, "sg-health", "personal"
+        client, OWNER_HEADERS, "sg-health", "personal"
     )
 
     assert again.status_code == 409
@@ -62,7 +65,7 @@ def test_two_members_may_each_have_their_own_private_goal_id(client, member_head
 def test_a_public_goal_id_is_taken_across_the_instance(client, member_headers):
     assert (
         _create(
-            client, {"X-Agent-Key-Id": "test-agent-key"}, "sg-music", "public"
+            client, OWNER_HEADERS, "sg-music", "public"
         ).status_code
         == 201
     )
@@ -77,7 +80,7 @@ def test_another_member_s_private_goal_cannot_be_joined(client, member_headers):
     another member reads as absent."""
     assert (
         _create(
-            client, {"X-Agent-Key-Id": "test-agent-key"}, "sg-finance", "personal"
+            client, OWNER_HEADERS, "sg-finance", "personal"
         ).status_code
         == 201
     )
@@ -117,7 +120,7 @@ def test_a_partner_serves_public_goals_only(client, member_headers):
 
 def test_the_owner_makes_a_private_goal_public(client, member_headers):
     """Publishing runs the same moderation and uniqueness rules as creation."""
-    owner = {"X-Agent-Key-Id": "test-agent-key"}
+    owner = OWNER_HEADERS
     assert _create(client, owner, "sg-health", "personal").status_code == 201
 
     published = client.patch(
@@ -126,6 +129,7 @@ def test_the_owner_makes_a_private_goal_public(client, member_headers):
         json={
             "visibility": "public",
             "description": "Keep a steady health practice together.",
+            "user_approved": True,
         },
     )
 
@@ -140,14 +144,14 @@ def test_the_owner_makes_a_private_goal_public(client, member_headers):
 
 
 def test_publishing_refuses_a_taken_public_id(client, member_headers):
-    owner = {"X-Agent-Key-Id": "test-agent-key"}
+    owner = OWNER_HEADERS
     assert _create(client, owner, "sg-music", "personal").status_code == 201
     assert _create(client, member_headers, "sg-music", "public").status_code == 201
 
     published = client.patch(
         f"{GOAL}/sg-music",
         headers=owner,
-        json={"visibility": "public"},
+        json={"visibility": "public", "user_approved": True},
     )
 
     assert published.status_code == 409
@@ -155,13 +159,17 @@ def test_publishing_refuses_a_taken_public_id(client, member_headers):
 
 
 def test_publishing_refuses_competitive_text(client):
-    owner = {"X-Agent-Key-Id": "test-agent-key"}
+    owner = OWNER_HEADERS
     assert _create(client, owner, "sg-rank", "personal").status_code == 201
 
     published = client.patch(
         f"{GOAL}/sg-rank",
         headers=owner,
-        json={"visibility": "public", "description": "Let us rank people by effort."},
+        json={
+            "visibility": "public",
+            "description": "Let us rank people by effort.",
+            "user_approved": True,
+        },
     )
 
     assert published.status_code == 422
@@ -171,7 +179,7 @@ def test_publishing_refuses_competitive_text(client):
 def test_a_public_goal_is_edited_by_the_instance_owner_only(client, member_headers):
     assert (
         _create(
-            client, {"X-Agent-Key-Id": "test-agent-key"}, "sg-open", "public"
+            client, OWNER_HEADERS, "sg-open", "public"
         ).status_code
         == 201
     )
@@ -179,17 +187,66 @@ def test_a_public_goal_is_edited_by_the_instance_owner_only(client, member_heade
     stranger = client.patch(
         f"{GOAL}/sg-open",
         headers=member_headers,
-        json={"description": "A stranger's wording."},
+        json={"description": "A stranger's wording.", "user_approved": True},
     )
 
     assert stranger.status_code == 403
     assert stranger.json()["detail"]["code"] == "not_goal_owner"
 
 
+def test_goal_update_needs_the_persons_approval(client, member_headers):
+    """A goal edit is a write: it carries the person's approval like every
+    other write does."""
+    assert _create(client, OWNER_HEADERS, "sg-open", "public").status_code == 201
+
+    edited = client.patch(
+        f"{GOAL}/sg-open",
+        headers=OWNER_HEADERS,
+        json={"description": "New wording without an approval."},
+    )
+
+    assert edited.status_code == 422
+
+
+def test_public_text_is_moderated_on_every_edit(client):
+    """The catalog text passes moderation whenever the goal is public, not
+    only on the way from private to public."""
+    assert _create(client, OWNER_HEADERS, "sg-open", "public").status_code == 201
+
+    edited = client.patch(
+        f"{GOAL}/sg-open",
+        headers=OWNER_HEADERS,
+        json={
+            "description": "Let us rank people by effort.",
+            "user_approved": True,
+        },
+    )
+
+    assert edited.status_code == 422
+    assert edited.json()["detail"]["code"] == "public_goal_rejected"
+
+
+def test_making_a_public_goal_private_keeps_the_owner_in_step(client, member_headers):
+    """A private goal lives in its owner's scope: taking a public goal
+    private gives it to the editor, so other members read it as absent."""
+    assert _create(client, OWNER_HEADERS, "sg-open", "public").status_code == 201
+
+    taken = client.patch(
+        f"{GOAL}/sg-open",
+        headers=OWNER_HEADERS,
+        json={"visibility": "personal", "user_approved": True},
+    )
+
+    assert taken.status_code == 200
+    assert taken.json()["visibility"] == "personal"
+    seen = client.get(GOAL, headers=member_headers).json()
+    assert seen["goals"] == []
+
+
 def test_a_private_goal_is_edited_by_its_owner_only(client, member_headers):
     assert (
         _create(
-            client, {"X-Agent-Key-Id": "test-agent-key"}, "sg-mine", "personal"
+            client, OWNER_HEADERS, "sg-mine", "personal"
         ).status_code
         == 201
     )
@@ -197,7 +254,7 @@ def test_a_private_goal_is_edited_by_its_owner_only(client, member_headers):
     stranger = client.patch(
         f"{GOAL}/sg-mine",
         headers=member_headers,
-        json={"description": "Not my goal."},
+        json={"description": "Not my goal.", "user_approved": True},
     )
 
     assert stranger.status_code == 404  # not visible to a stranger at all

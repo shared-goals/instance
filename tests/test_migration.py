@@ -308,6 +308,14 @@ def test_create_app_adds_the_partner_profile_to_an_old_partners_table(tmp_path):
     assert "partner_goals" in tables
 
 
+def _goal_scopes(database_url: str) -> list[tuple]:
+    """Every goal's surrogate key, id, owner and visibility after a rebuild."""
+    with _engine(database_url) as engine, engine.begin() as connection:
+        return connection.execute(
+            text("SELECT row_id, id, owner_user_id, visibility FROM goals")
+        ).all()
+
+
 def test_goal_scope_migration_scopes_private_goals(tmp_path):
     """An old goals table keyed by id alone is rebuilt: every goal gets a
     surrogate row, a personal goal moves into the bootstrap user's scope, and
@@ -317,26 +325,51 @@ def test_goal_scope_migration_scopes_private_goals(tmp_path):
     with TestClient(create_app(database_url=database_url)):
         pass
 
-    engine = create_engine(database_url)
-    try:
-        with engine.begin() as connection:
-            goals = connection.execute(
-                text("SELECT id, owner_user_id, visibility FROM goals")
-            ).all()
-            orphans = connection.execute(
-                text(
-                    "SELECT c.id FROM contracts c LEFT JOIN goals g "
-                    "ON g.row_id = c.goal_row_id WHERE g.row_id IS NULL"
-                )
-            ).all()
-    finally:
-        engine.dispose()
+    goals = _goal_scopes(database_url)
+    with _engine(database_url) as engine, engine.begin() as connection:
+        orphans = connection.execute(
+            text(
+                "SELECT c.id FROM contracts c LEFT JOIN goals g "
+                "ON g.row_id = c.goal_row_id WHERE g.row_id IS NULL"
+            )
+        ).all()
+        indexes = {
+            row[1] for row in connection.execute(text("PRAGMA index_list(goals)"))
+        }
 
-    by_id = {goal_id: (owner, visibility) for goal_id, owner, visibility in goals}
+    by_id = {goal_id: (owner, visibility) for _, goal_id, owner, visibility in goals}
     assert by_id["g-two-spheres"] == (BOOTSTRAP_USER_ID, "personal")
     assert by_id["g-one-sphere"] == (BOOTSTRAP_USER_ID, "personal")
-    assert len({row_id for row_id, _, _ in [(g[0], g[1], g[2]) for g in goals]}) > 0
+    # One surrogate key per goal: the id alone is not the key anymore.
+    assert len({row_id for row_id, *_ in goals}) == len(goals)
+    assert {"ux_goals_public_id", "ux_goals_private_scope"} <= indexes
     assert orphans == []
+
+
+def test_goal_scope_migration_keeps_a_dangling_contract(tmp_path):
+    """A contract whose goal no longer exists must not stop the boot: the
+    repoint has nothing to map, so it is skipped and the row is renamed."""
+    database_url = _create_old_sphere_schema_database(tmp_path / "old-dangling.db")
+    with _engine(database_url) as engine, engine.begin() as connection:
+        connection.execute(
+            text(
+                "INSERT INTO contracts VALUES ('c-dangling', 'g-gone', 'u',"
+                " 'weekly', 30, 1, :created_at)"
+            ),
+            {"created_at": "2025-02-03T04:05:06+00:00"},
+        )
+        # No contract names a goal that exists: the repoint list is empty.
+        connection.execute(text("UPDATE contracts SET goal_id = 'g-gone'"))
+
+    with TestClient(create_app(database_url=database_url)):
+        pass
+
+    with _engine(database_url) as engine, engine.begin() as connection:
+        kept = connection.execute(
+            text("SELECT goal_row_id FROM contracts WHERE id = 'c-dangling'")
+        ).scalar_one()
+
+    assert kept == "g-gone"
 
 
 def test_goal_scope_migration_is_idempotent(tmp_path):
@@ -344,25 +377,17 @@ def test_goal_scope_migration_is_idempotent(tmp_path):
     with TestClient(create_app(database_url=database_url)):
         pass
 
-    engine = create_engine(database_url)
-    try:
-        with engine.begin() as connection:
-            before = connection.execute(
-                text("SELECT row_id, id, owner_user_id FROM goals ORDER BY id")
-            ).all()
-    finally:
-        engine.dispose()
+    with _engine(database_url) as engine, engine.begin() as connection:
+        before = connection.execute(
+            text("SELECT row_id, id, owner_user_id FROM goals ORDER BY id")
+        ).all()
 
     with TestClient(create_app(database_url=database_url)):
         pass
 
-    engine = create_engine(database_url)
-    try:
-        with engine.begin() as connection:
-            after = connection.execute(
-                text("SELECT row_id, id, owner_user_id FROM goals ORDER BY id")
-            ).all()
-    finally:
-        engine.dispose()
+    with _engine(database_url) as engine, engine.begin() as connection:
+        after = connection.execute(
+            text("SELECT row_id, id, owner_user_id FROM goals ORDER BY id")
+        ).all()
 
     assert after == before
