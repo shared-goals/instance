@@ -31,3 +31,17 @@ def test_the_root_names_the_next_step_for_a_person_and_an_agent():
     # find the guide named as the first step.
     assert "guide" in page.lower()
     assert "agent" in page.lower()
+
+
+def test_the_root_is_a_dashboard_of_the_instance():
+    with _client() as client:
+        page = client.get("/").text
+
+    # The happy-moments graph with its total, and the public goals list,
+    # are fed by the public stats feed the page fetches on load.
+    assert 'id="happy-total"' in page
+    assert 'id="happy-chart"' in page
+    assert 'id="public-goals"' in page
+    assert "/api/v1/public/stats" in page
+    # A fresh instance starts the graph at zero.
+    assert "0" in page

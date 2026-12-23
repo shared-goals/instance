@@ -12,7 +12,7 @@ from uuid import uuid4
 from fastapi import Depends, FastAPI, Header, HTTPException, Query
 from fastapi.responses import HTMLResponse
 from pydantic import BaseModel, Field, field_validator
-from sqlalchemy import Select, create_engine, or_, select, text
+from sqlalchemy import Select, create_engine, func, or_, select, text
 from sqlalchemy.exc import IntegrityError, SQLAlchemyError
 from sqlalchemy.orm import Session, sessionmaker
 
@@ -148,25 +148,254 @@ class SeedPayload(BaseModel):
     shared_goals: list[SeedGoalItem]
 
 
-# The root page. One screen, no member data, and links that say where the
-# next step lives: the guide for people and agents, and the API itself.
+# The root page. A dashboard of the instance: the happy-moments graph with
+# its total, the public goals, and links that say where the next step lives.
+# One screen, no member data: the page fetches the public aggregates only.
 LANDING_PAGE = """<!doctype html>
 <html lang="en">
 <head>
 <meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
 <title>Shared Goals</title>
+<style>
+  :root {
+    --bg: #0d1117;
+    --panel: #161b22;
+    --border: #30363d;
+    --text: #e6edf3;
+    --muted: #8b949e;
+    --accent: #7ee2b8;
+    --accent-dim: rgba(126, 226, 184, 0.12);
+    --mono: ui-monospace, SFMono-Regular, "SF Mono", Menlo, monospace;
+  }
+  * { box-sizing: border-box; }
+  body {
+    margin: 0;
+    background:
+      radial-gradient(1200px 500px at 70% -10%, rgba(126, 226, 184, 0.07), transparent),
+      var(--bg);
+    color: var(--text);
+    font: 16px/1.6 -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto,
+      Helvetica, Arial, sans-serif;
+  }
+  .wrap { max-width: 1040px; margin: 0 auto; padding: 0 24px 64px; }
+  header {
+    display: flex; flex-wrap: wrap; align-items: baseline; gap: 8px 20px;
+    padding: 28px 0 20px; border-bottom: 1px solid var(--border);
+  }
+  header h1 { margin: 0; font-size: 22px; letter-spacing: 0.2px; }
+  header h1 span { color: var(--accent); }
+  nav { margin-left: auto; display: flex; gap: 18px; flex-wrap: wrap; }
+  nav a { color: var(--muted); text-decoration: none; font-size: 14px; }
+  nav a:hover { color: var(--accent); }
+  .tagline { color: var(--muted); margin: 18px 0 0; max-width: 640px; }
+  .cards { display: grid; grid-template-columns: 1fr 1fr; gap: 16px; margin-top: 28px; }
+  @media (max-width: 760px) { .cards { grid-template-columns: 1fr; } }
+  .card {
+    background: var(--panel); border: 1px solid var(--border);
+    border-radius: 12px; padding: 20px 22px;
+  }
+  .card.wide { grid-column: 1 / -1; }
+  .label {
+    font-size: 12px; font-weight: 600; letter-spacing: 0.12em;
+    text-transform: uppercase; color: var(--muted);
+  }
+  .total { font-size: 44px; font-weight: 700; line-height: 1.1;
+    margin: 6px 0 2px; font-variant-numeric: tabular-nums; }
+  .total small { font-size: 15px; font-weight: 400; color: var(--muted); }
+  svg { display: block; width: 100%; height: auto; }
+  .goal { padding: 14px 0; border-top: 1px solid var(--border); }
+  .goal:first-child { border-top: 0; padding-top: 4px; }
+  .goal h3 { margin: 0 0 2px; font-size: 15px; }
+  .goal h3 code {
+    font-family: var(--mono); font-size: 12.5px; color: var(--accent);
+    background: var(--accent-dim); border-radius: 6px; padding: 1px 7px;
+    margin-right: 8px;
+  }
+  .goal p { margin: 2px 0 8px; color: var(--muted); font-size: 14px; }
+  .bar { display: flex; align-items: center; gap: 10px; }
+  .bar .track {
+    flex: 1; height: 6px; border-radius: 3px;
+    background: var(--accent-dim); overflow: hidden;
+  }
+  .bar .fill {
+    height: 100%; border-radius: 3px;
+    background: linear-gradient(90deg, rgba(126, 226, 184, 0.55), var(--accent));
+    transition: width 0.6s ease;
+  }
+  .bar .count { font-size: 13px; color: var(--muted);
+    font-variant-numeric: tabular-nums; white-space: nowrap; }
+  .empty { color: var(--muted); font-size: 14px; }
+  footer { margin-top: 36px; color: var(--muted); font-size: 13px; }
+  footer a { color: var(--muted); }
+  footer a:hover { color: var(--accent); }
+</style>
 </head>
 <body>
-<h1>Shared Goals</h1>
-<p>People move together toward common goals, each in the company of a personal
-AI agent. This is a platform instance: it stores goals, contracts, commits and
-instructions, and your agent talks to it.</p>
-<p>
-Start with the <a href="https://github.com/shared-goals/skill">guide for people
-and agents</a>. The API is described at <a href="/docs">/docs</a>, and the
-product concept lives in the
-<a href="https://github.com/shared-goals/prd">Shared Goals PRD</a>.
-</p>
+<div class="wrap">
+  <header>
+    <h1>Shared <span>Goals</span></h1>
+    <nav>
+      <a href="https://github.com/shared-goals/skill">Guide for people and agents</a>
+      <a href="/docs">API docs</a>
+      <a href="https://github.com/shared-goals/prd">PRD</a>
+    </nav>
+  </header>
+
+  <p class="tagline">People move together toward common goals, each in the
+  company of a personal AI agent. This instance stores goals, contracts,
+  commits and instructions — and your agent talks to it through the API.</p>
+
+  <div class="cards">
+    <section class="card wide">
+      <div class="label">Happy moments</div>
+      <div class="total"><span id="happy-total">0</span> <small>in total, over
+      time — the moments people marked along the way</small></div>
+      <div id="happy-chart" aria-label="Happy moments over time"></div>
+    </section>
+
+    <section class="card wide">
+      <div class="label">Public goals on this instance</div>
+      <div id="public-goals">
+        <p class="empty">Loading…</p>
+      </div>
+    </section>
+  </div>
+
+  <footer>
+    Start with the <a href="https://github.com/shared-goals/skill">guide for
+    people and agents</a>. The API is described at <a href="/docs">/docs</a>,
+    and the product concept lives in the
+    <a href="https://github.com/shared-goals/prd">Shared Goals PRD</a>.
+  </footer>
+</div>
+
+<script>
+(function () {
+  "use strict";
+  var W = 720, H = 190, PAD_L = 34, PAD_R = 12, PAD_T = 14, PAD_B = 24;
+
+  function el(name, attrs, text) {
+    var node = document.createElementNS("http://www.w3.org/2000/svg", name);
+    for (var key in attrs) node.setAttribute(key, attrs[key]);
+    if (text !== undefined) node.textContent = text;
+    return node;
+  }
+
+  function drawChart(timeline, total) {
+    var box = document.getElementById("happy-chart");
+    box.textContent = "";
+    var svg = el("svg", { viewBox: "0 0 " + W + " " + H, role: "img" });
+    var inner_w = W - PAD_L - PAD_R, inner_h = H - PAD_T - PAD_B;
+    var max_y = Math.max(total, 1);
+    var y = function (v) { return PAD_T + inner_h * (1 - v / max_y); };
+    var n = timeline.length;
+    var x = function (i) {
+      return n < 2 ? PAD_L + inner_w / 2 : PAD_L + inner_w * i / (n - 1);
+    };
+
+    var defs = el("defs", {});
+    var grad = el("linearGradient", { id: "fill", x1: 0, y1: 0, x2: 0, y2: 1 });
+    grad.appendChild(el("stop",
+      { offset: "0%", "stop-color": "#7ee2b8", "stop-opacity": "0.28" }));
+    grad.appendChild(el("stop",
+      { offset: "100%", "stop-color": "#7ee2b8", "stop-opacity": "0.02" }));
+    defs.appendChild(grad);
+    svg.appendChild(defs);
+
+    [0, max_y / 2, max_y].forEach(function (v) {
+      svg.appendChild(el("line", { x1: PAD_L, x2: W - PAD_R, y1: y(v), y2: y(v),
+        stroke: "#21262d", "stroke-width": 1 }));
+      svg.appendChild(el("text", { x: PAD_L - 6, y: y(v) + 4, "text-anchor": "end",
+        "font-size": 10, fill: "#8b949e" }, String(Math.round(v))));
+    });
+
+    if (n === 0) {
+      svg.appendChild(el("text", { x: W / 2, y: H / 2, "text-anchor": "middle",
+        "font-size": 13, fill: "#8b949e" }, "No happy moments yet"));
+      box.appendChild(svg);
+      return;
+    }
+
+    var d = "", area = "M " + x(0) + " " + y(0);
+    timeline.forEach(function (point, i) {
+      d += (i === 0 ? "M " : " L ") + x(i) + " " + y(point.total);
+      area += " L " + x(i) + " " + y(point.total);
+    });
+    area += " L " + x(n - 1) + " " + y(0) + " L " + x(0) + " " + y(0) + " Z";
+    svg.appendChild(el("path", { d: area, fill: "url(#fill)" }));
+    svg.appendChild(el("path", { d: d, fill: "none", stroke: "#7ee2b8",
+      "stroke-width": 2, "stroke-linejoin": "round" }));
+    timeline.forEach(function (point, i) {
+      var dot = el("circle", { cx: x(i), cy: y(point.total), r: 3,
+        fill: "#0d1117", stroke: "#7ee2b8", "stroke-width": 1.5 });
+      var tip = el("title", {}, point.date + ": " + point.total +
+        " (+" + point.count + ")");
+      dot.appendChild(tip);
+      svg.appendChild(dot);
+    });
+    svg.appendChild(el("text", { x: PAD_L, y: H - 6, "font-size": 10, fill: "#8b949e" },
+      timeline[0].date));
+    svg.appendChild(el("text", { x: W - PAD_R, y: H - 6, "text-anchor": "end",
+      "font-size": 10, fill: "#8b949e" }, timeline[n - 1].date));
+    box.appendChild(svg);
+  }
+
+  function drawGoals(goals) {
+    var list = document.getElementById("public-goals");
+    list.textContent = "";
+    if (!goals.length) {
+      var p = document.createElement("p");
+      p.className = "empty";
+      p.textContent = "No public goals yet.";
+      list.appendChild(p);
+      return;
+    }
+    var max = Math.max.apply(null, goals.map(function (g) { return g.happy_moments; }));
+    goals.forEach(function (goal) {
+      var row = document.createElement("div");
+      row.className = "goal";
+      var head = document.createElement("h3");
+      var code = document.createElement("code");
+      code.textContent = goal.goal_id;
+      head.appendChild(code);
+      head.appendChild(document.createTextNode(goal.title));
+      var desc = document.createElement("p");
+      desc.textContent = goal.description || "";
+      var bar = document.createElement("div");
+      bar.className = "bar";
+      var track = document.createElement("div");
+      track.className = "track";
+      var fill = document.createElement("div");
+      fill.className = "fill";
+      var share = max ? goal.happy_moments / max : 0;
+      fill.style.width = Math.max(share * 100, goal.happy_moments ? 3 : 0) + "%";
+      track.appendChild(fill);
+      var count = document.createElement("span");
+      count.className = "count";
+      count.textContent = goal.happy_moments + " happy moments";
+      bar.appendChild(track);
+      bar.appendChild(count);
+      row.appendChild(head);
+      row.appendChild(desc);
+      row.appendChild(bar);
+      list.appendChild(row);
+    });
+  }
+
+  fetch("/api/v1/public/stats")
+    .then(function (response) { return response.json(); })
+    .then(function (stats) {
+      document.getElementById("happy-total").textContent = stats.total_happy_moments;
+      drawChart(stats.timeline, stats.total_happy_moments);
+      drawGoals(stats.public_goals);
+    })
+    .catch(function () {
+      document.getElementById("public-goals").textContent =
+        "Stats are unavailable right now.";
+    });
+})();
+</script>
 </body>
 </html>
 """
@@ -218,6 +447,58 @@ def create_app(database_url: str = "sqlite:///shared_goals.db") -> FastAPI:
         if agent_key is None or not agent_key.is_active:
             raise HTTPException(status_code=401, detail={"code": "invalid_agent_key"})
         return agent_key.user_id
+
+    @app.get(
+        "/api/v1/public/stats",
+        tags=["public"],
+        summary="Public adoption aggregates: happy moments and public goals",
+    )
+    def get_public_stats(session: Session = Depends(get_session)) -> dict[str, object]:
+        """What a stranger may see: counts only — the texts a member wrote
+        for their own happy moments stay private, and private goals do not
+        travel at all."""
+        happy_moment = func.trim(Commit.happy_moment) != ""
+        day = func.date(Commit.created_at)
+        counts = dict(
+            session.execute(
+                select(day, func.count())
+                .where(Commit.happy_moment.is_not(None), happy_moment)
+                .group_by(day)
+                .order_by(day)
+            ).all()
+        )
+        timeline: list[dict[str, object]] = []
+        total = 0
+        for date, count in counts.items():
+            total += count
+            timeline.append({"date": date, "count": count, "total": total})
+        happy_per_goal = func.count(Commit.id)
+        goals = session.execute(
+            select(Goal.id, Goal.title, Goal.description, happy_per_goal)
+            .outerjoin(Contract, Contract.goal_row_id == Goal.row_id)
+            .outerjoin(
+                Commit,
+                (Commit.contract_id == Contract.id)
+                & Commit.happy_moment.is_not(None)
+                & happy_moment,
+            )
+            .where(Goal.owner_user_id.is_(None))
+            .group_by(Goal.row_id)
+            .order_by(happy_per_goal.desc(), Goal.id)
+        ).all()
+        return {
+            "total_happy_moments": total,
+            "timeline": timeline,
+            "public_goals": [
+                {
+                    "goal_id": goal_id,
+                    "title": title,
+                    "description": description,
+                    "happy_moments": count,
+                }
+                for goal_id, title, description, count in goals
+            ],
+        }
 
     @app.get("/api/v1/goals")
     def list_goals(
