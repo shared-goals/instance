@@ -45,7 +45,10 @@ make adduser <username>
 ```
 
 The address of the instance is `SG_URL=https://…` in the gitignored `.env` of
-this folder, the address as a member's agent reaches it.
+this folder, the address as a member's agent reaches it. The optional
+`SG_KEY_REQUEST_URL=https://…` names the place where a visitor asks for a
+key; the landing dashboard reads it from the same `.env` beside the database
+and shows an «Ask for a key» link when it is set.
 
 Service lifecycle targets are prod-only:
 

@@ -55,6 +55,22 @@ def test_public_stats_answers_without_a_key(tmp_path):
     assert body["total_happy_moments"] == 0
     assert body["timeline"] == []
     assert body["public_goals"] == []
+    # A fresh instance tells the visitor nothing about how to ask for a key;
+    # the owner opt in by setting the variable in the .env beside the database.
+    assert body["key_request_url"] is None
+
+
+def test_public_stats_carries_the_key_request_url_from_the_env_file(tmp_path):
+    (tmp_path / ".env").write_text(
+        "SG_URL=https://sg.example.org\n"
+        "SG_KEY_REQUEST_URL=https://t.me/an_instance_chat\n",
+        encoding="utf-8",
+    )
+    with _client(tmp_path) as client:
+        response = client.get("/api/v1/public/stats")
+
+    assert response.status_code == 200
+    assert response.json()["key_request_url"] == "https://t.me/an_instance_chat"
 
 
 def test_public_stats_carries_the_cumulative_happy_timeline(tmp_path):

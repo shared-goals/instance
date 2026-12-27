@@ -45,3 +45,18 @@ def test_the_root_is_a_dashboard_of_the_instance():
     assert "/api/v1/public/stats" in page
     # A fresh instance starts the graph at zero.
     assert "0" in page
+
+
+def test_the_root_invites_the_visitor_to_join():
+    with _client() as client:
+        page = client.get("/").text
+
+    # The short people part: ask for a key, send the install text to your
+    # agent, ask it to explain and follow the instructions. The receipt is
+    # the same four lines the skill guide teaches agents to expect; the
+    # instance address is filled in from the page itself, never hardcoded.
+    assert 'id="join"' in page
+    assert "install-text" in page
+    assert "location.origin" in page
+    assert "https://github.com/shared-goals/skill#for-agents" in page
+    assert "key-request" in page

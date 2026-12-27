@@ -226,6 +226,24 @@ LANDING_PAGE = """<!doctype html>
   .bar .count { font-size: 13px; color: var(--muted);
     font-variant-numeric: tabular-nums; white-space: nowrap; }
   .empty { color: var(--muted); font-size: 14px; }
+  .install-text {
+    margin: 0; padding: 14px 16px; border-radius: 10px;
+    background: #0a0d12; border: 1px solid var(--border);
+    font-family: var(--mono); font-size: 13px; line-height: 1.7;
+    color: var(--text); white-space: pre-wrap; overflow-x: auto;
+  }
+  .button {
+    display: inline-block; padding: 8px 16px; border-radius: 8px;
+    border: 1px solid var(--accent); color: var(--accent);
+    text-decoration: none; font-size: 14px;
+  }
+  .button:hover { background: var(--accent-dim); }
+  .copy {
+    float: right; margin: -2px 0; padding: 3px 10px; border-radius: 6px;
+    border: 1px solid var(--border); background: var(--panel);
+    color: var(--muted); font-size: 12px; cursor: pointer;
+  }
+  .copy:hover { color: var(--accent); border-color: var(--accent); }
   footer { margin-top: 36px; color: var(--muted); font-size: 13px; }
   footer a { color: var(--muted); }
   footer a:hover { color: var(--accent); }
@@ -252,6 +270,19 @@ LANDING_PAGE = """<!doctype html>
       <div class="total"><span id="happy-total">0</span> <small>in total, over
       time — the moments people marked along the way</small></div>
       <div id="happy-chart" aria-label="Happy moments over time"></div>
+    </section>
+
+    <section class="card wide" id="join">
+      <div class="label">Join these happy moments</div>
+      <p class="tagline" style="margin: 8px 0 14px;">Want your own line on
+      this chart? Ask the instance owner for a key, send the text below to
+      your agent, and ask it to explain things and follow the instructions.</p>
+      <pre class="install-text" id="install-text">Install Shared Goals for me.
+Instance: <span id="instance-url"></span>
+My agent key: &lt;KEY&gt;
+Guide: https://github.com/shared-goals/skill#for-agents</pre>
+      <p style="margin: 10px 0 0;"><a id="key-request" class="button"
+        href="#" target="_blank" rel="noopener">Ask for a key →</a></p>
     </section>
 
     <section class="card wide">
@@ -389,10 +420,30 @@ LANDING_PAGE = """<!doctype html>
       document.getElementById("happy-total").textContent = stats.total_happy_moments;
       drawChart(stats.timeline, stats.total_happy_moments);
       drawGoals(stats.public_goals);
+      var join = document.getElementById("join");
+      document.getElementById("instance-url").textContent = location.origin;
+      var ask = document.getElementById("key-request");
+      if (stats.key_request_url) {
+        ask.href = stats.key_request_url;
+      } else {
+        ask.parentNode.removeChild(ask);
+      }
+      var copy = document.createElement("button");
+      copy.className = "copy";
+      copy.textContent = "Copy";
+      copy.addEventListener("click", function () {
+        navigator.clipboard.writeText(
+          document.getElementById("install-text").innerText
+        ).then(function () { copy.textContent = "Copied"; });
+      });
+      document.getElementById("install-text").parentNode.insertBefore(copy,
+        document.getElementById("install-text"));
     })
     .catch(function () {
       document.getElementById("public-goals").textContent =
         "Stats are unavailable right now.";
+      var join = document.getElementById("join");
+      if (join) join.parentNode.removeChild(join);
     });
 })();
 </script>
@@ -414,6 +465,20 @@ def create_app(database_url: str = "sqlite:///shared_goals.db") -> FastAPI:
     _ensure_goal_scope(engine, database_url)
     _ensure_partner_profile(engine, database_url)
     _bootstrap_default_user(session_factory)
+    # The instance reads its owner's settings from the .env beside its
+    # database; the process environment wins when a key is set there too.
+    settings: dict[str, str] = {}
+    db_path = database_url.split("sqlite:///", 1)[-1] or "shared_goals.db"
+    # An in-memory database has no file beside it: tests stay isolated from
+    # the repository's own .env.
+    env_file = None if db_path == ":memory:" else Path(db_path).parent / ".env"
+    if env_file is not None and env_file.is_file():
+        for line in env_file.read_text(encoding="utf-8").splitlines():
+            line = line.strip()
+            if line and not line.startswith("#") and "=" in line:
+                key, _, value = line.partition("=")
+                settings.setdefault(key.strip(), value.strip())
+    settings.update(os.environ)
 
     @asynccontextmanager
     async def lifespan(_: FastAPI) -> AsyncIterator[None]:
@@ -498,6 +563,9 @@ def create_app(database_url: str = "sqlite:///shared_goals.db") -> FastAPI:
                 }
                 for goal_id, title, description, count in goals
             ],
+            # Where to ask for a key, from the owner's settings; None keeps
+            # the dashboard quiet about it.
+            "key_request_url": settings.get("SG_KEY_REQUEST_URL"),
         }
 
     @app.get("/api/v1/goals")
