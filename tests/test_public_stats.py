@@ -73,6 +73,93 @@ def test_public_stats_carries_the_key_request_url_from_the_env_file(tmp_path):
     assert response.json()["key_request_url"] == "https://t.me/an_instance_chat"
 
 
+def test_public_stats_carries_the_spheres_of_the_contracts(tmp_path):
+    """Happy moments roll up to the sphere each person's Contract carries."""
+    with _client(tmp_path) as client:
+        _stage(
+            client,
+            {
+                "goals": [
+                    (
+                        "g-row", "sg-write", OWNER, "Writing", "d", "public",
+                        "default", "approved", "2026-12-01T00:00:00",
+                    )
+                ],
+                "contracts": [
+                    (
+                        "c-1", "g-row", OWNER, "faith", "weekly", 30, 1,
+                        "2026-12-01T00:00:00",
+                    ),
+                    (
+                        # Column order: id, goal_row_id, user_id, dimension,
+                        # cadence, time_minutes, is_active, created_at.
+                        "c-2", "g-row", OWNER, "mind", "weekly", 30, 1,
+                        "2026-12-01T00:00:00",
+                    ),
+                ],
+                "commits": [
+                    (
+                        "k-1", "c-1", 30, "done", "s", "report", "a joy", 1,
+                        None, "2026-12-04T10:00:00",
+                    ),
+                    (
+                        "k-2", "c-1", 30, "done", "s", "report", "another", 1,
+                        None, "2026-12-04T11:00:00",
+                    ),
+                    (
+                        # A blank happy moment is not a moment.
+                        "k-3", "c-1", 30, "done", "s", "report", "   ", 1,
+                        None, "2026-12-04T12:00:00",
+                    ),
+                    (
+                        "k-4", "c-2", 30, "done", "s", "report", "a spark", 1,
+                        None, "2026-12-05T10:00:00",
+                    ),
+                ],
+            },
+        )
+        body = client.get("/api/v1/public/stats").json()
+
+    assert body["spheres"] == [
+        {"sphere": "faith", "happy_moments": 2},
+        {"sphere": "mind", "happy_moments": 1},
+    ]
+
+
+def test_public_stats_orders_the_spheres_by_happy_moments(tmp_path):
+    with _client(tmp_path) as client:
+        _stage(
+            client,
+            {
+                "goals": [
+                    (
+                        "g-row", "sg-write", OWNER, "Writing", "d", "public",
+                        "default", "approved", "2026-12-01T00:00:00",
+                    )
+                ],
+                "contracts": [
+                    (
+                        # Column order: id, goal_row_id, user_id, dimension,
+                        # cadence, time_minutes, is_active, created_at.
+                        "c-1", "g-row", OWNER, "will", "weekly", 30, 1,
+                        "2026-12-01T00:00:00",
+                    )
+                ],
+                "commits": [
+                    (
+                        f"k-{day}", "c-1", 30, "done", "s", "report",
+                        f"joy {day}", 1, None,
+                        f"2026-12-0{day + 3}T10:00:00",
+                    )
+                    for day in range(1, 4)
+                ],
+            },
+        )
+        body = client.get("/api/v1/public/stats").json()
+
+    assert body["spheres"] == [{"sphere": "will", "happy_moments": 3}]
+
+
 def test_public_stats_carries_the_cumulative_happy_timeline(tmp_path):
     with _client(tmp_path) as client:
         _stage(

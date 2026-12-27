@@ -47,6 +47,18 @@ def test_the_root_is_a_dashboard_of_the_instance():
     assert "0" in page
 
 
+def test_the_root_shows_the_spheres_of_the_happy_moments():
+    with _client() as client:
+        page = client.get("/").text
+
+    # A pie over the four spheres: each sector's area is the share of happy
+    # moments bound to that sphere through the contracts that carry it.
+    assert 'id="spheres"' in page
+    assert 'id="sphere-pie"' in page
+    assert 'id="sphere-legend"' in page
+    assert "stats.spheres" in page
+
+
 def test_the_root_invites_the_visitor_to_join():
     with _client() as client:
         page = client.get("/").text

@@ -226,6 +226,12 @@ LANDING_PAGE = """<!doctype html>
   .bar .count { font-size: 13px; color: var(--muted);
     font-variant-numeric: tabular-nums; white-space: nowrap; }
   .empty { color: var(--muted); font-size: 14px; }
+  .spheres-row {
+    display: flex; flex-wrap: wrap; gap: 28px;
+    align-items: center; margin-top: 14px;
+  }
+  .spheres-row > div:first-child { flex: 0 0 300px; }
+  .spheres-row > div:last-child { flex: 1; min-width: 220px; }
   .install-text {
     margin: 0; padding: 14px 16px; border-radius: 10px;
     background: #0a0d12; border: 1px solid var(--border);
@@ -270,6 +276,14 @@ LANDING_PAGE = """<!doctype html>
       <div class="total"><span id="happy-total">0</span> <small>in total, over
       time — the moments people marked along the way</small></div>
       <div id="happy-chart" aria-label="Happy moments over time"></div>
+    </section>
+
+    <section class="card wide" id="spheres">
+      <div class="label">Happy moments by sphere</div>
+      <div class="spheres-row">
+        <div id="sphere-pie"></div>
+        <div id="sphere-legend"></div>
+      </div>
     </section>
 
     <section class="card wide" id="join">
@@ -414,12 +428,102 @@ Guide: https://github.com/shared-goals/skill#for-agents</pre>
     });
   }
 
+  var SPHERE_COLORS = {
+    faith: "#7ee2b8", will: "#f0b37e", feeling: "#e79cc9", mind: "#82aaff"
+  };
+  function drawSpheres(spheres) {
+    if (!spheres || !spheres.length) {
+      document.getElementById("spheres").parentNode.removeChild(
+        document.getElementById("spheres"));
+      return;
+    }
+    var total = spheres.reduce(function (sum, row) {
+      return sum + row.happy_moments;
+    }, 0);
+    var SIZE = 300, R = 130, HOLE = 72, CX = SIZE / 2, CY = SIZE / 2;
+    function sector(row, start) {
+      var frac = row.happy_moments / total;
+      var end = start + frac * 2 * Math.PI;
+      var large = frac > 0.5 ? 1 : 0;
+      function pt(angle, r) {
+        return [(CX + r * Math.sin(angle)).toFixed(2),
+                (CY - r * Math.cos(angle)).toFixed(2)];
+      }
+      var p1 = pt(start, R), p2 = pt(end, R),
+          q2 = pt(end, HOLE), q1 = pt(start, HOLE);
+      return {
+        d: "M " + p1.join(" ") + " A " + R + " " + R + " 0 " + large +
+           " 1 " + p2.join(" ") + " L " + q2.join(" ") +
+           " A " + HOLE + " " + HOLE + " 0 " + large + " 0 " +
+           q1.join(" ") + " Z",
+        end: end
+      };
+    }
+    var svg = document.createElementNS("http://www.w3.org/2000/svg", "svg");
+    svg.setAttribute("viewBox", "0 0 " + SIZE + " " + SIZE);
+    svg.setAttribute("width", "100%");
+    var start = 0;
+    spheres.forEach(function (row) {
+      var arc = sector(row, start);
+      var sectorEl = document.createElementNS(
+        "http://www.w3.org/2000/svg", "path");
+      sectorEl.setAttribute("d", arc.d);
+      sectorEl.setAttribute("fill", SPHERE_COLORS[row.sphere] || "#8b949e");
+      sectorEl.setAttribute("fill-opacity", "0.88");
+      sectorEl.setAttribute("stroke", "#0d1117");
+      sectorEl.setAttribute("stroke-width", "2");
+      var tip = document.createElementNS("http://www.w3.org/2000/svg", "title");
+      tip.textContent = row.sphere + ": " + row.happy_moments;
+      sectorEl.appendChild(tip);
+      svg.appendChild(sectorEl);
+      start = arc.end;
+    });
+    var totalEl = document.createElementNS("http://www.w3.org/2000/svg", "text");
+    totalEl.setAttribute("x", CX); totalEl.setAttribute("y", CY - 6);
+    totalEl.setAttribute("text-anchor", "middle");
+    totalEl.setAttribute("font-size", "34");
+    totalEl.setAttribute("font-weight", "700");
+    totalEl.setAttribute("fill", "#e6edf3");
+    totalEl.textContent = total;
+    svg.appendChild(totalEl);
+    var subEl = document.createElementNS("http://www.w3.org/2000/svg", "text");
+    subEl.setAttribute("x", CX); subEl.setAttribute("y", CY + 18);
+    subEl.setAttribute("text-anchor", "middle");
+    subEl.setAttribute("font-size", "11");
+    subEl.setAttribute("fill", "#8b949e");
+    subEl.textContent = "happy moments";
+    svg.appendChild(subEl);
+    document.getElementById("sphere-pie").appendChild(svg);
+
+    var legend = document.getElementById("sphere-legend");
+    spheres.forEach(function (row) {
+      var line = document.createElement("div");
+      line.style.cssText = "display:flex;align-items:center;gap:10px;" +
+        "padding:7px 0;border-bottom:1px solid #21262d;";
+      var dot = document.createElement("span");
+      dot.style.cssText = "width:11px;height:11px;border-radius:3px;" +
+        "flex:0 0 11px;background:" +
+        (SPHERE_COLORS[row.sphere] || "#8b949e") + ";";
+      var name = document.createElement("span");
+      name.style.cssText = "flex:1;font-size:14px;text-transform:capitalize;";
+      name.textContent = row.sphere;
+      var count = document.createElement("span");
+      count.style.cssText = "color:var(--muted);font-size:13px;" +
+        "font-variant-numeric:tabular-nums;";
+      count.textContent = row.happy_moments + " · " +
+        Math.round(100 * row.happy_moments / total) + "%";
+      line.appendChild(dot); line.appendChild(name); line.appendChild(count);
+      legend.appendChild(line);
+    });
+  }
+
   fetch("/api/v1/public/stats")
     .then(function (response) { return response.json(); })
     .then(function (stats) {
       document.getElementById("happy-total").textContent = stats.total_happy_moments;
       drawChart(stats.timeline, stats.total_happy_moments);
       drawGoals(stats.public_goals);
+      drawSpheres(stats.spheres);
       var join = document.getElementById("join");
       document.getElementById("instance-url").textContent = location.origin;
       var ask = document.getElementById("key-request");
@@ -566,6 +670,21 @@ def create_app(database_url: str = "sqlite:///shared_goals.db") -> FastAPI:
             # Where to ask for a key, from the owner's settings; None keeps
             # the dashboard quiet about it.
             "key_request_url": settings.get("SG_KEY_REQUEST_URL"),
+            # Happy moments per sphere, through the contract each commit
+            # belongs to; a sphere with no moments has no sector.
+            "spheres": [
+                {"sphere": sphere or "unknown", "happy_moments": count}
+                for sphere, count in session.execute(
+                    select(Contract.dimension, func.count(Commit.id))
+                    .join(Commit, Commit.contract_id == Contract.id)
+                    .where(
+                        Commit.happy_moment.is_not(None),
+                        func.trim(Commit.happy_moment) != "",
+                    )
+                    .group_by(Contract.dimension)
+                    .order_by(func.count(Commit.id).desc(), Contract.dimension)
+                )
+            ],
         }
 
     @app.get("/api/v1/goals")
