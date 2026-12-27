@@ -57,6 +57,11 @@ def test_the_root_shows_the_spheres_of_the_happy_moments():
     assert 'id="sphere-pie"' in page
     assert 'id="sphere-legend"' in page
     assert "stats.spheres" in page
+    # The two graphs sit in one row on a normal page: both are plain cards,
+    # only the text sections span the full width.
+    assert '<section class="card" id="happy-card">' in page
+    assert '<section class="card" id="spheres">' in page
+    assert 'class="card wide" id="join"' in page
 
 
 def test_the_root_invites_the_visitor_to_join():

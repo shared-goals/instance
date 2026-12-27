@@ -230,8 +230,8 @@ LANDING_PAGE = """<!doctype html>
     display: flex; flex-wrap: wrap; gap: 28px;
     align-items: center; margin-top: 14px;
   }
-  .spheres-row > div:first-child { flex: 0 0 300px; }
-  .spheres-row > div:last-child { flex: 1; min-width: 220px; }
+  .spheres-row > div:first-child { flex: 0 0 240px; }
+  .spheres-row > div:last-child { flex: 1; min-width: 150px; }
   .install-text {
     margin: 0; padding: 14px 16px; border-radius: 10px;
     background: #0a0d12; border: 1px solid var(--border);
@@ -271,14 +271,14 @@ LANDING_PAGE = """<!doctype html>
   commits and instructions — and your agent talks to it through the API.</p>
 
   <div class="cards">
-    <section class="card wide">
+    <section class="card" id="happy-card">
       <div class="label">Happy moments</div>
       <div class="total"><span id="happy-total">0</span> <small>in total, over
       time — the moments people marked along the way</small></div>
       <div id="happy-chart" aria-label="Happy moments over time"></div>
     </section>
 
-    <section class="card wide" id="spheres">
+    <section class="card" id="spheres">
       <div class="label">Happy moments by sphere</div>
       <div class="spheres-row">
         <div id="sphere-pie"></div>
@@ -435,6 +435,7 @@ Guide: https://github.com/shared-goals/skill#for-agents</pre>
     if (!spheres || !spheres.length) {
       document.getElementById("spheres").parentNode.removeChild(
         document.getElementById("spheres"));
+      document.getElementById("happy-card").className = "card wide";
       return;
     }
     var total = spheres.reduce(function (sum, row) {
