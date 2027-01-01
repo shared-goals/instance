@@ -359,7 +359,14 @@ def test_goal_scope_migration_keeps_a_dangling_contract(tmp_path):
             {"created_at": "2025-02-03T04:05:06+00:00"},
         )
         # No contract names a goal that exists: the repoint list is empty.
-        connection.execute(text("UPDATE contracts SET goal_id = 'g-gone'"))
+        # Distinct user_ids keep this fixture out of the separate one-active
+        # contract per member and goal rule; it tests orphan rows only.
+        connection.execute(
+            text(
+                "UPDATE contracts SET goal_id = 'g-gone',"
+                " user_id = 'u-' || id"
+            )
+        )
 
     with TestClient(create_app(database_url=database_url)):
         pass

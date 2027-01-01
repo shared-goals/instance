@@ -2,6 +2,7 @@ import json
 import logging
 import os
 import re
+import sqlite3
 from collections.abc import AsyncIterator, Iterator
 from contextlib import asynccontextmanager
 from datetime import UTC, datetime
@@ -9,10 +10,18 @@ from pathlib import Path
 from typing import Any, Literal
 from uuid import uuid4
 
-from fastapi import Depends, FastAPI, Header, HTTPException, Query
-from fastapi.responses import HTMLResponse
+from fastapi import Depends, FastAPI, Header, HTTPException, Query, Request
+from fastapi.responses import HTMLResponse, JSONResponse
 from pydantic import BaseModel, Field, field_validator
-from sqlalchemy import Select, create_engine, func, or_, select, text
+from sqlalchemy import (
+    Select,
+    create_engine,
+    event,
+    func,
+    or_,
+    select,
+    text,
+)
 from sqlalchemy.exc import IntegrityError, SQLAlchemyError
 from sqlalchemy.orm import Session, sessionmaker
 
@@ -569,6 +578,22 @@ def create_app(database_url: str = "sqlite:///shared_goals.db") -> FastAPI:
     _ensure_contract_dimension(engine, database_url)
     _ensure_goal_scope(engine, database_url)
     _ensure_partner_profile(engine, database_url)
+    # Bring tables migrated by the legacy steps above to the exact model
+    # schema (foreign keys, CHECKs, NOT NULL, indexes), once.
+    if database_url.startswith("sqlite") and ":memory:" not in database_url:
+        _sync_schema_to_metadata(database_url)
+
+    # SQLite checks foreign keys per connection and defaults them to OFF.
+    # Attached after migrations so legacy DROP/RENAME steps never cascade.
+    # checkout covers connections the pool already held.
+    if database_url.startswith("sqlite"):
+
+        @event.listens_for(engine, "checkout")
+        def _enable_foreign_keys(dbapi_connection, _record, _proxy):
+            cursor = dbapi_connection.cursor()
+            cursor.execute("PRAGMA foreign_keys=ON")
+            cursor.close()
+
     _bootstrap_default_user(session_factory)
     # The instance reads its owner's settings from the .env beside its
     # database; the process environment wins when a key is set there too.
@@ -592,6 +617,15 @@ def create_app(database_url: str = "sqlite:///shared_goals.db") -> FastAPI:
 
     app = FastAPI(title="Shared Goals Instance", lifespan=lifespan)
 
+    @app.exception_handler(IntegrityError)
+    async def _integrity_error_response(
+        _request: Request, _exc: IntegrityError
+    ) -> JSONResponse:
+        return JSONResponse(
+            status_code=409,
+            content={"detail": {"code": "constraint_violation"}},
+        )
+
     @app.get("/", include_in_schema=False)
     def landing_page() -> HTMLResponse:
         """The front door: a person or an agent lands here first."""
@@ -600,6 +634,7 @@ def create_app(database_url: str = "sqlite:///shared_goals.db") -> FastAPI:
     # Exposed so tests can open the same tmp database file to stage rows that
     # no seed endpoint can produce (extra users for the /texts directory).
     app.state.database_url = database_url
+    app.state.session_factory = session_factory
 
     def get_session() -> Iterator[Session]:
         with session_factory() as session:
@@ -961,7 +996,15 @@ def create_app(database_url: str = "sqlite:///shared_goals.db") -> FastAPI:
             created_at=datetime.now(UTC),
         )
         session.add(contract)
-        session.commit()
+        try:
+            session.commit()
+        except IntegrityError as error:
+            # Two concurrent joins both passed the pre-check: the partial
+            # unique index ux_contracts_one_active let only one through.
+            session.rollback()
+            raise HTTPException(
+                status_code=409, detail={"code": "contract_exists"}
+            ) from error
         return _contract_response(contract, session)
 
     @app.patch("/api/v1/contracts/{contract_id}")
@@ -1901,6 +1944,130 @@ def _commit_response(commit: Commit) -> dict[str, object]:
         "is_public": commit.is_public,
         "created_at": commit.created_at.isoformat(),
     }
+
+
+def _norm_ddl(sql: str) -> str:
+    return re.sub(r"\s+", " ", sql.replace('"', "")).strip().lower()
+
+
+def _expected_sqlite_schema() -> tuple[dict[str, str], dict[str, list[str]]]:
+    """`CREATE TABLE` and `CREATE INDEX` statements as `Base.metadata` writes
+    them, read from a fresh in-memory database (never hand-maintained)."""
+    meta_engine = create_engine("sqlite://")
+    try:
+        Base.metadata.create_all(meta_engine)
+        with meta_engine.connect() as connection:
+            rows = connection.exec_driver_sql(
+                "SELECT type, name, tbl_name, sql FROM sqlite_master"
+                " WHERE sql IS NOT NULL AND name NOT LIKE 'sqlite_%'"
+                " ORDER BY name"
+            ).fetchall()
+    finally:
+        meta_engine.dispose()
+
+    tables = {name: sql for kind, name, _tbl, sql in rows if kind == "table"}
+    indexes: dict[str, list[str]] = {}
+    for kind, _name, tbl, sql in rows:
+        if kind == "index":
+            indexes.setdefault(tbl, []).append(sql)
+    return tables, indexes
+
+
+def _rebuild_sqlite_table(
+    db: sqlite3.Connection,
+    table: str,
+    create_sql: str,
+    index_sqls: list[str],
+) -> None:
+    """Recreate one table with the metadata's DDL and copy rows by column name
+    (explicit columns, so old column order or column names do not matter)."""
+    old_cols = {
+        row[1] for row in db.execute(f'PRAGMA table_info("{table}")')
+    }
+    cols = [col.name for col in Base.metadata.tables[table].columns]
+    missing = [col for col in cols if col not in old_cols]
+    if missing:
+        raise RuntimeError(
+            f"Cannot rebuild {table}: missing columns {missing}"
+        )
+    col_list = ", ".join(f'"{col}"' for col in cols)
+    migration_table = f"{table}__migration"
+    migration_ddl = re.sub(
+        r"^CREATE TABLE\s+\S+",
+        f'CREATE TABLE "{migration_table}"',
+        create_sql,
+        count=1,
+    )
+    db.execute(migration_ddl)
+    db.execute(
+        f'INSERT INTO "{migration_table}" ({col_list})'
+        f' SELECT {col_list} FROM "{table}"'
+    )
+    db.execute(f'DROP TABLE "{table}"')
+    db.execute(
+        f'ALTER TABLE "{migration_table}" RENAME TO "{table}"'
+    )
+    for index_sql in index_sqls:
+        db.execute(index_sql)
+
+
+def _sync_schema_to_metadata(database_url: str) -> None:
+    """Rebuild any SQLite table whose definition or index set differs from
+    `Base.metadata`, in one transaction, leaving legacy orphan rows intact.
+
+    SQLite has no ALTER TABLE ADD CONSTRAINT: the table is rebuilt while the
+    foreign-key pragma is off on this dedicated connection. PRAGMA foreign_keys
+    is per connection, so other pool connections are untouched.
+    """
+    path = database_url.split("sqlite:///", 1)[-1]
+    expected_tables, expected_indexes = _expected_sqlite_schema()
+
+    db = sqlite3.connect(path, isolation_level=None)
+    try:
+        db.execute("PRAGMA foreign_keys=OFF")
+        db.execute("BEGIN IMMEDIATE")
+        try:
+            rows = db.execute(
+                "SELECT type, name, tbl_name, sql FROM sqlite_master"
+                " WHERE sql IS NOT NULL AND name NOT LIKE 'sqlite_%'"
+            ).fetchall()
+            actual_tables = {
+                name: sql for kind, name, _tbl, sql in rows if kind == "table"
+            }
+            actual_indexes: dict[str, list[str]] = {}
+            for kind, _name, tbl, sql in rows:
+                if kind == "index":
+                    actual_indexes.setdefault(tbl, []).append(sql)
+
+            for table in sorted(expected_tables):
+                expected_sig = (
+                    _norm_ddl(expected_tables[table]),
+                    sorted(
+                        _norm_ddl(s)
+                        for s in expected_indexes.get(table, [])
+                    ),
+                )
+                actual_sig = (
+                    _norm_ddl(actual_tables.get(table, "")),
+                    sorted(
+                        _norm_ddl(s)
+                        for s in actual_indexes.get(table, [])
+                    ),
+                )
+                if actual_sig == expected_sig:
+                    continue
+                _rebuild_sqlite_table(
+                    db,
+                    table,
+                    expected_tables[table],
+                    expected_indexes.get(table, []),
+                )
+            db.execute("COMMIT")
+        except Exception:
+            db.execute("ROLLBACK")
+            raise
+    finally:
+        db.close()
 
 
 def _ensure_user_public_repo(engine, database_url: str) -> None:

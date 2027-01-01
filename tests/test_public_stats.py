@@ -5,7 +5,7 @@ goals only.
 """
 
 import sqlite3
-from contextlib import contextmanager
+from contextlib import closing, contextmanager
 
 from fastapi.testclient import TestClient
 
@@ -24,23 +24,24 @@ def _client(tmp_path):
 
 def _stage(client: TestClient, rows: dict[str, list[tuple]]) -> None:
     path = client.database_url.split("sqlite:///", 1)[-1]
-    db = sqlite3.connect(path)
-    for table, values in rows.items():
-        for row in values:
-            placeholders = ", ".join("?" for _ in row)
-            db.execute(f"INSERT INTO {table} VALUES ({placeholders})", row)
-    db.commit()
-    db.close()
+    with closing(sqlite3.connect(path)) as db:
+        for table, values in rows.items():
+            for row in values:
+                placeholders = ", ".join("?" for _ in row)
+                db.execute(f"INSERT INTO {table} VALUES ({placeholders})", row)
+        db.commit()
 
 
 def _contract(client: TestClient, contract_id: str, goal_row: str) -> tuple:
+    # Column order in models.Contract: id, goal_row_id, user_id, dimension,
+    # cadence, time_minutes, is_active, created_at.
     return (
         contract_id,
         goal_row,
         OWNER,
+        "faith",
         "weekly",
         30,
-        "faith",
         1,
         "2026-12-01T00:00:00",
     )
@@ -81,9 +82,15 @@ def test_public_stats_carries_the_spheres_of_the_contracts(tmp_path):
             {
                 "goals": [
                     (
-                        "g-row", "sg-write", OWNER, "Writing", "d", "public",
+                        "g-row", "sg-write", None, "Writing", "d", "public",
                         "default", "approved", "2026-12-01T00:00:00",
-                    )
+                    ),
+                    (
+                        # One active Contract per member per goal: the second
+                        # sphere comes from a second goal of this member.
+                        "g-row-2", "sg-write-2", None, "Drawing", "d",
+                        "public", "default", "approved", "2026-12-01T00:00:00",
+                    ),
                 ],
                 "contracts": [
                     (
@@ -93,7 +100,7 @@ def test_public_stats_carries_the_spheres_of_the_contracts(tmp_path):
                     (
                         # Column order: id, goal_row_id, user_id, dimension,
                         # cadence, time_minutes, is_active, created_at.
-                        "c-2", "g-row", OWNER, "mind", "weekly", 30, 1,
+                        "c-2", "g-row-2", OWNER, "mind", "weekly", 30, 1,
                         "2026-12-01T00:00:00",
                     ),
                 ],
@@ -133,7 +140,7 @@ def test_public_stats_orders_the_spheres_by_happy_moments(tmp_path):
             {
                 "goals": [
                     (
-                        "g-row", "sg-write", OWNER, "Writing", "d", "public",
+                        "g-row", "sg-write", None, "Writing", "d", "public",
                         "default", "approved", "2026-12-01T00:00:00",
                     )
                 ],
@@ -169,7 +176,7 @@ def test_public_stats_carries_the_cumulative_happy_timeline(tmp_path):
                     (
                         "g-row",
                         "sg-write",
-                        OWNER,
+                        None,
                         "Writing",
                         "d",
                         "public",

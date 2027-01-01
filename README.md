@@ -83,6 +83,8 @@ TDD flow: write or update the HTTP acceptance test first, run the focused target
 
 Every `/api/v1` endpoint requires the `X-Agent-Key-Id` header naming an active agent key. A missing, unknown, or inactive key returns `401` with `{"detail": {"code": "invalid_agent_key"}}`.
 
+Rules SQLite can enforce live in the schema (`models.py` is the one schema definition): foreign keys on every connection (`PRAGMA foreign_keys=ON`), `CHECK` constraints on spheres, cadences, kinds, instruction statuses, owner/visibility pairing and non-negative minutes, and a partial unique index `ux_contracts_one_active` allowing at most one active Contract per member and goal. At startup, tables built by older migrations are rebuilt once to match `models.py` in a single transaction, keeping rows by column name. A write that reaches a constraint without passing validation answers `409` (`contract_exists` on a second active Contract, else `constraint_violation`) instead of `500`.
+
 | Method | Path          | Body / Result |
 | ------ | ------------- | ------------- |
 | GET    | `/api/v1/me`  | The authenticated profile: `{id, username, display_name, public_repo}`. |

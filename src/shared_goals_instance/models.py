@@ -1,6 +1,14 @@
 from datetime import datetime
 
-from sqlalchemy import Boolean, DateTime, ForeignKey, Index, Integer, String
+from sqlalchemy import (
+    Boolean,
+    CheckConstraint,
+    DateTime,
+    ForeignKey,
+    Index,
+    Integer,
+    String,
+)
 from sqlalchemy import text as sa_text
 from sqlalchemy.orm import DeclarativeBase, Mapped, mapped_column, relationship
 
@@ -34,6 +42,10 @@ class AgentKey(Base):
     is_active: Mapped[bool] = mapped_column(Boolean, nullable=False, default=True)
     created_at: Mapped[datetime] = mapped_column(
         DateTime(timezone=True), nullable=False
+    )
+
+    __table_args__ = (
+        CheckConstraint("is_active IN (0, 1)", name="ck_agent_keys_is_active_bool"),
     )
 
 
@@ -75,6 +87,18 @@ class Goal(Base):
             unique=True,
             sqlite_where=sa_text("owner_user_id IS NOT NULL"),
         ),
+        CheckConstraint(
+            "visibility IN ('public', 'personal')", name="ck_goals_visibility"
+        ),
+        # A public goal has no owner, a private one belongs to its owner.
+        CheckConstraint(
+            "(owner_user_id IS NULL) = (visibility = 'public')",
+            name="ck_goals_owner_matches_visibility",
+        ),
+        CheckConstraint("length(title) > 0", name="ck_goals_title_nonempty"),
+        CheckConstraint(
+            "length(description) > 0", name="ck_goals_description_nonempty"
+        ),
     )
 
 
@@ -92,15 +116,41 @@ class Contract(Base):
         ForeignKey("users.id", ondelete="CASCADE"),
         nullable=False,
     )
-    # What the member's work on the goal is mostly about: faith, will, feeling
-    # or mind. Nullable only so SQLite can add the column to old databases; the
-    # API requires it for every new Contract.
+    # Nullable only so a legacy orphan contract whose goal is gone can keep
+    # its row; values are restricted to the four spheres, and the API requires
+    # one on every new Contract.
     dimension: Mapped[str | None] = mapped_column(String, nullable=True)
     cadence: Mapped[str] = mapped_column(String, nullable=False)
     time_minutes: Mapped[int | None] = mapped_column(Integer, nullable=True)
     is_active: Mapped[bool] = mapped_column(Boolean, nullable=False, default=True)
     created_at: Mapped[datetime] = mapped_column(
         DateTime(timezone=True), nullable=False
+    )
+    __table_args__ = (
+        CheckConstraint(
+            "dimension IS NULL OR dimension IN ('faith', 'will', 'feeling', 'mind')",
+            name="ck_contracts_dimension",
+        ),
+        CheckConstraint(
+            "cadence IN ('daily', 'weekly', 'monthly', 'occasionally')",
+            name="ck_contracts_cadence",
+        ),
+        CheckConstraint(
+            "time_minutes IS NULL OR time_minutes >= 0",
+            name="ck_contracts_time_nonnegative",
+        ),
+        CheckConstraint(
+            "is_active IN (0, 1)", name="ck_contracts_is_active_bool"
+        ),
+        # At most one active Contract per member per goal (inactive history is
+        # allowed); the index decides races that pass the pre-check together.
+        Index(
+            "ux_contracts_one_active",
+            "user_id",
+            "goal_row_id",
+            unique=True,
+            sqlite_where=sa_text("is_active = 1"),
+        ),
     )
 
 
@@ -192,6 +242,17 @@ class Instruction(Base):
     published_at: Mapped[datetime | None] = mapped_column(
         DateTime(timezone=True), nullable=True
     )
+    __table_args__ = (
+        CheckConstraint(
+            "status IN ('draft', 'published')", name="ck_instructions_status"
+        ),
+        CheckConstraint(
+            "status = 'draft' OR published_at IS NOT NULL",
+            name="ck_instructions_published_at",
+        ),
+        CheckConstraint("length(title) > 0", name="ck_instructions_title_nonempty"),
+        CheckConstraint("length(body) > 0", name="ck_instructions_body_nonempty"),
+    )
 
 
 class Commit(Base):
@@ -212,4 +273,16 @@ class Commit(Base):
     source_ref: Mapped[str | None] = mapped_column(String, nullable=True)
     created_at: Mapped[datetime] = mapped_column(
         DateTime(timezone=True), nullable=False
+    )
+    __table_args__ = (
+        CheckConstraint(
+            "kind IN ('report', 'planning')", name="ck_commits_kind"
+        ),
+        CheckConstraint(
+            "time_minutes IS NULL OR time_minutes >= 0",
+            name="ck_commits_time_nonnegative",
+        ),
+        CheckConstraint(
+            "is_public IN (0, 1)", name="ck_commits_is_public_bool"
+        ),
     )
