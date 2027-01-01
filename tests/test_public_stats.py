@@ -380,6 +380,15 @@ def test_public_goals_carry_joined_members_and_partner_connectors(tmp_path):
         )
         assert r.status_code == 201
 
+        # Subscribe OWNER's contract on sg-write to forge: 1 active subscription
+        # on this goal to forge, 0 to forge-two.
+        r = client.post(
+            f"/api/v1/contracts/{cid}/subscription",
+            headers=headers,
+            json={"partner_id": "forge", "user_approved": True},
+        )
+        assert r.status_code == 201
+
         path = str(client.database_url).split("sqlite:///", 1)[-1]
         # A second ACTIVE contract of the SAME member on sg-write is not allowed
         # by the schema, so stage an INACTIVE history row plus a second member:
@@ -404,6 +413,11 @@ def test_public_goals_carry_joined_members_and_partner_connectors(tmp_path):
             " 'u-two', 'mind', 'weekly', 30, 1, '2026-12-02' FROM goals"
             " WHERE id = 'sg-write'",
         )
+        _sql(
+            path,
+            "INSERT INTO subscriptions (contract_id, partner_id, created_at)"
+            " VALUES ('c-u-two', 'forge', '2026-12-03')",
+        )
 
         response = client.get("/api/v1/public/stats")
 
@@ -415,10 +429,121 @@ def test_public_goals_carry_joined_members_and_partner_connectors(tmp_path):
     assert write["happy_moments"] == 1
     assert write["joined_members"] == 2
     assert write["partners"] == [
-        {"partner_id": "forge", "name": "Forge connector"},
-        {"partner_id": "forge-two", "name": "Forge-Two connector"},
+        {"partner_id": "forge", "name": "Forge connector", "subscribers": 2},
+        {"partner_id": "forge-two", "name": "Forge-Two connector", "subscribers": 0},
     ]
     assert by_id["sg-empty"]["joined_members"] == 0
     assert by_id["sg-empty"]["partners"] == []
     assert "secretusername" not in response.text
     assert "Secret Name" not in response.text
+
+
+def test_goals_endpoint_carries_the_same_goal_metrics(tmp_path):
+    from shared_goals_instance.app import TEST_AGENT_KEY_ID
+
+    headers = {"X-Agent-Key-Id": TEST_AGENT_KEY_ID}
+    with _client(tmp_path) as client:
+        for gid, vis in (("sg-one", "public"), ("sg-priv", "personal")):
+            r = client.post(
+                "/api/v1/goals",
+                headers=headers,
+                json={
+                    "goal_id": gid,
+                    "title": f"Title {gid}",
+                    "description": f"About {gid}",
+                    "visibility": vis,
+                    "user_approved": True,
+                },
+            )
+            assert r.status_code == 201, r.text
+
+        r = client.post(
+            "/api/v1/partners",
+            headers=headers,
+            json={
+                "partner_id": "forge",
+                "name": "Forge",
+                "description": "Helps members.",
+                "goal_ids": ["sg-one"],
+                "user_approved": True,
+            },
+        )
+        assert r.status_code == 201
+
+        r = client.post(
+            "/api/v1/goals/sg-one/contracts",
+            headers=headers,
+            json={
+                "cadence": "weekly",
+                "time_minutes": 30,
+                "dimension": "faith",
+                "user_approved": True,
+            },
+        )
+        cid = r.json()["contract_id"]
+        for moment in ("a real joy", "   "):
+            r = client.post(
+                f"/api/v1/contracts/{cid}/commits",
+                headers=headers,
+                json={
+                    "next_step": "next",
+                    "happy_moment": moment,
+                    "user_approved": True,
+                },
+            )
+            assert r.status_code == 201
+        r = client.post(
+            f"/api/v1/contracts/{cid}/subscription",
+            headers=headers,
+            json={"partner_id": "forge", "user_approved": True},
+        )
+        assert r.status_code == 201
+
+        path = str(client.database_url).split("sqlite:///", 1)[-1]
+        _sql(
+            path,
+            "INSERT INTO users (id, username, display_name, created_at)"
+            " VALUES ('u-two', 'secondmember', 'Second', '2026-12-01')",
+        )
+        _sql(
+            path,
+            "INSERT INTO goals (row_id, id, owner_user_id, title, description,"
+            " visibility, instance_id, moderation_status, created_at)"
+            " VALUES ('g-other-row', 'sg-other-priv', 'u-two', 'Other secret',"
+            " 'secret', 'personal', 'default', 'approved', '2026-12-01')",
+        )
+        _sql(
+            path,
+            "INSERT INTO contracts (id, goal_row_id, user_id, dimension, cadence,"
+            " time_minutes, is_active, created_at) SELECT 'c-u-two', row_id,"
+            " 'u-two', 'mind', 'weekly', 30, 1, '2026-12-02' FROM goals"
+            " WHERE id = 'sg-one'",
+        )
+        _sql(
+            path,
+            "INSERT INTO subscriptions (contract_id, partner_id, created_at)"
+            " VALUES ('c-u-two', 'forge', '2026-12-03')",
+        )
+
+        listed = client.get("/api/v1/goals", headers=headers)
+        public_stats = client.get("/api/v1/public/stats").json()
+
+    assert listed.status_code == 200
+    goals = {g["goal_id"]: g for g in listed.json()["goals"]}
+    assert set(goals) == {"sg-one", "sg-priv"}  # other's private goal absent
+    one = goals["sg-one"]
+    assert one["happy_moments"] == 1  # the blank happy moment does not count
+    assert one["joined_members"] == 2
+    assert one["partners"] == [
+        {"partner_id": "forge", "name": "Forge", "subscribers": 2}
+    ]
+    assert goals["sg-priv"]["joined_members"] == 0
+    assert goals["sg-priv"]["happy_moments"] == 0
+
+    # Public goals read the exact same metric source in both endpoints.
+    pub = {
+        g["goal_id"]: (g["happy_moments"], g["joined_members"], g["partners"])
+        for g in public_stats["public_goals"]
+    }
+    got = (one["happy_moments"], one["joined_members"], one["partners"])
+    assert got == pub["sg-one"]

@@ -455,9 +455,9 @@ Guide: https://github.com/shared-goals/skill#for-agents</pre>
           var pcode = document.createElement("code");
           pcode.textContent = p.partner_id;
           chip.appendChild(pcode);
-          if (p.name !== p.partner_id) {
-            chip.appendChild(document.createTextNode(" " + p.name));
-          }
+          var subs = p.subscribers || 0;
+          chip.appendChild(document.createTextNode(
+            " · " + subs + (subs === 1 ? " subscriber" : " subscribers")));
           chip.title = p.name;
           meta.appendChild(chip);
         });
@@ -707,41 +707,11 @@ def create_app(database_url: str = "sqlite:///shared_goals.db") -> FastAPI:
         for date, count in counts.items():
             total += count
             timeline.append({"date": date, "count": count, "total": total})
-        happy_per_goal = func.count(Commit.id)
-        goals = session.execute(
-            select(Goal.row_id, Goal.id, Goal.title, Goal.description, happy_per_goal)
-            .outerjoin(Contract, Contract.goal_row_id == Goal.row_id)
-            .outerjoin(
-                Commit,
-                (Commit.contract_id == Contract.id)
-                & Commit.happy_moment.is_not(None)
-                & happy_moment,
-            )
+        happy_by_goal, members_by_goal, partners_by_goal = _goal_metrics(session)
+        public_rows = session.execute(
+            select(Goal.row_id, Goal.id, Goal.title, Goal.description)
             .where(Goal.owner_user_id.is_(None))
-            .group_by(Goal.row_id)
-            .order_by(happy_per_goal.desc(), Goal.id)
         ).all()
-        # Per-goal numbers are separate small queries so contracts, members
-        # and connectors never fan out and multiply happy-moment counts.
-        members_by_goal = dict(
-            session.execute(
-                select(
-                    Contract.goal_row_id,
-                    func.count(func.distinct(Contract.user_id)),
-                )
-                .where(Contract.is_active.is_(True))
-                .group_by(Contract.goal_row_id)
-            ).all()
-        )
-        partners_by_goal: dict[str, list[dict[str, str]]] = {}
-        for goal_row_id, partner_id, partner_name in session.execute(
-            select(PartnerGoal.goal_row_id, Partner.id, Partner.name)
-            .join(Partner, Partner.id == PartnerGoal.partner_id)
-            .order_by(Partner.name, Partner.id)
-        ):
-            partners_by_goal.setdefault(goal_row_id, []).append(
-                {"partner_id": partner_id, "name": partner_name or partner_id}
-            )
         return {
             "total_happy_moments": total,
             "timeline": timeline,
@@ -750,12 +720,18 @@ def create_app(database_url: str = "sqlite:///shared_goals.db") -> FastAPI:
                     "goal_id": goal_id,
                     "title": title,
                     "description": description,
-                    "happy_moments": count,
+                    "happy_moments": int(happy_by_goal.get(row_id, 0)),
                     # Members with an active Contract; names never travel.
                     "joined_members": int(members_by_goal.get(row_id, 0)),
                     "partners": partners_by_goal.get(row_id, []),
                 }
-                for row_id, goal_id, title, description, count in goals
+                for row_id, goal_id, title, description in sorted(
+                    public_rows,
+                    key=lambda row: (
+                        -int(happy_by_goal.get(row[0], 0)),
+                        row[1],
+                    ),
+                )
             ],
             # Where to ask for a key, from the owner's settings; None keeps
             # the dashboard quiet about it.
@@ -795,7 +771,18 @@ def create_app(database_url: str = "sqlite:///shared_goals.db") -> FastAPI:
                 or_(Goal.title.ilike(pattern), Goal.description.ilike(pattern))
             )
         goals = session.scalars(statement.order_by(Goal.created_at)).all()
-        return {"goals": [_goal_response(goal) for goal in goals]}
+        happy_by_goal, members_by_goal, partners_by_goal = _goal_metrics(session)
+        return {
+            "goals": [
+                {
+                    **_goal_response(goal),
+                    "happy_moments": int(happy_by_goal.get(goal.row_id, 0)),
+                    "joined_members": int(members_by_goal.get(goal.row_id, 0)),
+                    "partners": partners_by_goal.get(goal.row_id, []),
+                }
+                for goal in goals
+            ]
+        }
 
     @app.post("/api/v1/goals", status_code=201)
     def create_goal(
@@ -1483,6 +1470,68 @@ def _columns_of(connection: Any, table: str) -> set[str]:
     return {
         row[1] for row in connection.execute(text(f"PRAGMA table_info({table})"))
     }
+
+
+def _goal_metrics(
+    session: Session,
+) -> tuple[dict[str, int], dict[str, int], dict[str, list[dict[str, object]]]]:
+    """Per-goal happy moments, active joining members and partner connectors,
+    keyed by `Goal.row_id`. One source for `/public/stats` and `GET /goals`.
+    Separate grouped queries keep contracts, members and connectors from
+    fanning out and multiplying counts."""
+    happy_by_goal = dict(
+        session.execute(
+            select(Contract.goal_row_id, func.count(Commit.id))
+            .join(Commit, Commit.contract_id == Contract.id)
+            .where(
+                Commit.happy_moment.is_not(None),
+                func.trim(Commit.happy_moment) != "",
+            )
+            .group_by(Contract.goal_row_id)
+        ).all()
+    )
+    members_by_goal = dict(
+        session.execute(
+            select(
+                Contract.goal_row_id,
+                func.count(func.distinct(Contract.user_id)),
+            )
+            .where(Contract.is_active.is_(True))
+            .group_by(Contract.goal_row_id)
+        ).all()
+    )
+    subscribers_by_goal_partner = {
+        (goal_row_id, partner_id): count
+        for goal_row_id, partner_id, count in session.execute(
+            select(
+                Contract.goal_row_id,
+                Subscription.partner_id,
+                func.count(),
+            )
+            .join(Contract, Contract.id == Subscription.contract_id)
+            .where(Contract.is_active.is_(True))
+            .group_by(Contract.goal_row_id, Subscription.partner_id)
+        )
+    }
+    partners_by_goal: dict[str, list[dict[str, object]]] = {}
+    for goal_row_id, partner_id, partner_name in session.execute(
+        select(PartnerGoal.goal_row_id, Partner.id, Partner.name)
+        .join(Partner, Partner.id == PartnerGoal.partner_id)
+        .order_by(Partner.name, Partner.id)
+    ):
+        partners_by_goal.setdefault(goal_row_id, []).append(
+            {
+                "partner_id": partner_id,
+                "name": partner_name or partner_id,
+                # Active subscriptions to this connector on THIS goal; a
+                # member has one active Contract per goal, so this is also the
+                # number of subscribing people on the goal.
+                "subscribers": int(
+                    subscribers_by_goal_partner.get((goal_row_id, partner_id), 0)
+                ),
+            }
+        )
+    return happy_by_goal, members_by_goal, partners_by_goal
 
 
 def _goal_response(goal: Goal) -> dict[str, object]:

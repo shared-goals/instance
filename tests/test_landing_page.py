@@ -86,4 +86,6 @@ def test_public_goals_render_joined_members_and_partner_connectors():
     assert 'id="public-goals"' in page
     assert "goal.joined_members" in page
     assert "goal.partners" in page
+    assert "p.subscribers" in page
+    assert "subscriber" in page
     assert 'id="connectors"' not in page
