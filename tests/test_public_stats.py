@@ -309,6 +309,116 @@ def test_public_stats_lists_public_goals_with_their_happy_spread(tmp_path):
             "title": "Writing",
             "description": "Write in the open.",
             "happy_moments": 1,
+            "joined_members": 1,
+            "partners": [],
         }
     ]
     assert "secret joy" not in response.text
+
+
+def _sql(path: str, sql: str, params: tuple = ()) -> None:
+    with closing(sqlite3.connect(path)) as db:
+        db.execute(sql, params)
+        db.commit()
+
+
+def test_public_goals_carry_joined_members_and_partner_connectors(tmp_path):
+    from shared_goals_instance.app import TEST_AGENT_KEY_ID, TEST_USER_ID
+
+    headers = {"X-Agent-Key-Id": TEST_AGENT_KEY_ID}
+    with _client(tmp_path) as client:
+        for gid in ("sg-write", "sg-empty", "sg-secret-goal"):
+            visibility = "personal" if gid == "sg-secret-goal" else "public"
+            r = client.post(
+                "/api/v1/goals",
+                headers=headers,
+                json={
+                    "goal_id": gid,
+                    "title": f"Title {gid}",
+                    "description": f"About {gid}",
+                    "visibility": visibility,
+                    "user_approved": True,
+                },
+            )
+            assert r.status_code == 201, r.text
+
+        for pid in ("forge", "forge-two"):
+            r = client.post(
+                "/api/v1/partners",
+                headers=headers,
+                json={
+                    "partner_id": pid,
+                    "name": f"{pid.title()} connector",
+                    "description": "Helps members.",
+                    "goal_ids": ["sg-write"],
+                    "user_approved": True,
+                },
+            )
+            assert r.status_code == 201, r.text
+
+        # One active Contract for OWNER on sg-write and one happy moment.
+        r = client.post(
+            "/api/v1/goals/sg-write/contracts",
+            headers=headers,
+            json={
+                "cadence": "weekly",
+                "time_minutes": 30,
+                "dimension": "faith",
+                "user_approved": True,
+            },
+        )
+        assert r.status_code == 201
+        cid = r.json()["contract_id"]
+        r = client.post(
+            f"/api/v1/contracts/{cid}/commits",
+            headers=headers,
+            json={
+                "next_step": "next",
+                "happy_moment": "a quiet joy",
+                "user_approved": True,
+            },
+        )
+        assert r.status_code == 201
+
+        path = str(client.database_url).split("sqlite:///", 1)[-1]
+        # A second ACTIVE contract of the SAME member on sg-write is not allowed
+        # by the schema, so stage an INACTIVE history row plus a second member:
+        # joined_members counts distinct members with an active Contract.
+        _sql(
+            path,
+            "INSERT INTO contracts (id, goal_row_id, user_id, dimension, cadence,"
+            " time_minutes, is_active, created_at) SELECT 'c-owner-old', row_id,"
+            " ?, 'mind', 'monthly', 20, 0, '2026-11-01' FROM goals"
+            " WHERE id = 'sg-write'",
+            (TEST_USER_ID,),
+        )
+        _sql(
+            path,
+            "INSERT INTO users (id, username, display_name, created_at)"
+            " VALUES ('u-two', 'secretusername', 'Secret Name', '2026-12-01')",
+        )
+        _sql(
+            path,
+            "INSERT INTO contracts (id, goal_row_id, user_id, dimension, cadence,"
+            " time_minutes, is_active, created_at) SELECT 'c-u-two', row_id,"
+            " 'u-two', 'mind', 'weekly', 30, 1, '2026-12-02' FROM goals"
+            " WHERE id = 'sg-write'",
+        )
+
+        response = client.get("/api/v1/public/stats")
+
+    public_goals = response.json()["public_goals"]
+    by_id = {g["goal_id"]: g for g in public_goals}
+    assert set(by_id) == {"sg-write", "sg-empty"}
+    write = by_id["sg-write"]
+    # Two connectors x two members must not multiply happy moments (no fan-out).
+    assert write["happy_moments"] == 1
+    assert write["joined_members"] == 2
+    assert write["partners"] == [
+        {"partner_id": "forge", "name": "Forge connector"},
+        {"partner_id": "forge-two", "name": "Forge-Two connector"},
+    ]
+    assert by_id["sg-empty"]["joined_members"] == 0
+    assert by_id["sg-empty"]["partners"] == []
+    assert "secretusername" not in response.text
+    assert "Secret Name" not in response.text

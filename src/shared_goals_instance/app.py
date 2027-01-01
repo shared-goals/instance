@@ -234,6 +234,12 @@ LANDING_PAGE = """<!doctype html>
   }
   .bar .count { font-size: 13px; color: var(--muted);
     font-variant-numeric: tabular-nums; white-space: nowrap; }
+  .stats-line { display: flex; flex-wrap: wrap; align-items: center; gap: 6px 12px;
+    margin-top: 8px; font-size: 13px; color: var(--muted); }
+  .partner-chip { border: 1px solid var(--border); border-radius: 6px;
+    padding: 1px 8px; }
+  .partner-chip code { font-family: var(--mono); font-size: 12px;
+    color: var(--accent); }
   .empty { color: var(--muted); font-size: 14px; }
   .spheres-row {
     display: flex; flex-wrap: wrap; gap: 28px;
@@ -433,6 +439,30 @@ Guide: https://github.com/shared-goals/skill#for-agents</pre>
       row.appendChild(head);
       row.appendChild(desc);
       row.appendChild(bar);
+      var meta = document.createElement("div");
+      meta.className = "stats-line";
+      var members = document.createElement("span");
+      members.textContent = goal.joined_members +
+        (goal.joined_members === 1 ? " joined member" : " joined members");
+      meta.appendChild(members);
+      if (goal.partners && goal.partners.length) {
+        var label = document.createElement("span");
+        label.textContent = "Partners:";
+        meta.appendChild(label);
+        goal.partners.forEach(function (p) {
+          var chip = document.createElement("span");
+          chip.className = "partner-chip";
+          var pcode = document.createElement("code");
+          pcode.textContent = p.partner_id;
+          chip.appendChild(pcode);
+          if (p.name !== p.partner_id) {
+            chip.appendChild(document.createTextNode(" " + p.name));
+          }
+          chip.title = p.name;
+          meta.appendChild(chip);
+        });
+      }
+      row.appendChild(meta);
       list.appendChild(row);
     });
   }
@@ -659,9 +689,9 @@ def create_app(database_url: str = "sqlite:///shared_goals.db") -> FastAPI:
         summary="Public adoption aggregates: happy moments and public goals",
     )
     def get_public_stats(session: Session = Depends(get_session)) -> dict[str, object]:
-        """What a stranger may see: counts only — the texts a member wrote
-        for their own happy moments stay private, and private goals do not
-        travel at all."""
+        """What a stranger may see: happy-moment counts and public goals with
+        their joined-member counts and partner connectors — never happy-moment
+        texts, member identities or private goals."""
         happy_moment = func.trim(Commit.happy_moment) != ""
         day = func.date(Commit.created_at)
         counts = dict(
@@ -679,7 +709,7 @@ def create_app(database_url: str = "sqlite:///shared_goals.db") -> FastAPI:
             timeline.append({"date": date, "count": count, "total": total})
         happy_per_goal = func.count(Commit.id)
         goals = session.execute(
-            select(Goal.id, Goal.title, Goal.description, happy_per_goal)
+            select(Goal.row_id, Goal.id, Goal.title, Goal.description, happy_per_goal)
             .outerjoin(Contract, Contract.goal_row_id == Goal.row_id)
             .outerjoin(
                 Commit,
@@ -691,6 +721,27 @@ def create_app(database_url: str = "sqlite:///shared_goals.db") -> FastAPI:
             .group_by(Goal.row_id)
             .order_by(happy_per_goal.desc(), Goal.id)
         ).all()
+        # Per-goal numbers are separate small queries so contracts, members
+        # and connectors never fan out and multiply happy-moment counts.
+        members_by_goal = dict(
+            session.execute(
+                select(
+                    Contract.goal_row_id,
+                    func.count(func.distinct(Contract.user_id)),
+                )
+                .where(Contract.is_active.is_(True))
+                .group_by(Contract.goal_row_id)
+            ).all()
+        )
+        partners_by_goal: dict[str, list[dict[str, str]]] = {}
+        for goal_row_id, partner_id, partner_name in session.execute(
+            select(PartnerGoal.goal_row_id, Partner.id, Partner.name)
+            .join(Partner, Partner.id == PartnerGoal.partner_id)
+            .order_by(Partner.name, Partner.id)
+        ):
+            partners_by_goal.setdefault(goal_row_id, []).append(
+                {"partner_id": partner_id, "name": partner_name or partner_id}
+            )
         return {
             "total_happy_moments": total,
             "timeline": timeline,
@@ -700,8 +751,11 @@ def create_app(database_url: str = "sqlite:///shared_goals.db") -> FastAPI:
                     "title": title,
                     "description": description,
                     "happy_moments": count,
+                    # Members with an active Contract; names never travel.
+                    "joined_members": int(members_by_goal.get(row_id, 0)),
+                    "partners": partners_by_goal.get(row_id, []),
                 }
-                for goal_id, title, description, count in goals
+                for row_id, goal_id, title, description, count in goals
             ],
             # Where to ask for a key, from the owner's settings; None keeps
             # the dashboard quiet about it.

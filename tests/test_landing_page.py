@@ -77,3 +77,13 @@ def test_the_root_invites_the_visitor_to_join():
     assert "location.origin" in page
     assert "https://github.com/shared-goals/skill#for-agents" in page
     assert "key-request" in page
+
+
+def test_public_goals_render_joined_members_and_partner_connectors():
+    with _client() as client:
+        page = client.get("/").text
+
+    assert 'id="public-goals"' in page
+    assert "goal.joined_members" in page
+    assert "goal.partners" in page
+    assert 'id="connectors"' not in page
